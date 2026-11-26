@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from vpslease.common import validate
 from vpslease.db import transaction
+from vpslease.provider import ProviderError
 from vpslease.server import Handler, load
 from vpslease.worker import Worker
 
@@ -117,6 +118,34 @@ class HTTP(unittest.TestCase):
             self.assertNotIn(view["phase"], ("failed", "preempted"), view)
             time.sleep(0.025)
         self.fail(f"{path} timed out waiting for {phase}")
+
+    def test_slow_inventory_keeps_api_writable_and_preserves_delete(self):
+        lab, build = ("/v1/leases/" + str(uuid4()) for _ in range(2))
+        req = json.loads(Path("examples/lease.json").read_text())
+        self.assertEqual(self.request("PUT", lab, body=req)[0], 202)
+        self.wait_for(lab, "lab-test", "resource_ready")
+        requested, respond = threading.Event(), threading.Event()
+
+        def delayed_get(*_args):
+            requested.set()
+            if not respond.wait(12):
+                raise RuntimeError("Test did not release the provider")
+            raise ProviderError("google-503", "Delayed inventory is unavailable")
+
+        try:
+            with patch.object(self.service.provider, "get", side_effect=delayed_get):
+                self.assertTrue(requested.wait(2))
+                status, cancelled = self.request("DELETE", lab)
+                self.assertEqual((status, cancelled["phase"]), (202, "deleting"))
+                status, started = self.request("PUT", build, "build-test", {**req, "market": "standard"})
+                self.assertEqual((status, started["phase"]), (202, "requested"))
+        finally:
+            respond.set()
+
+        self.assertFalse(self.wait_for(lab, "lab-test", "deleted")["cleanup_pending"])
+        self.wait_for(build, "build-test", "resource_ready")
+        self.assertEqual(self.request("DELETE", build, "build-test")[0], 202)
+        self.assertFalse(self.wait_for(build, "build-test", "deleted")["cleanup_pending"])
 
     def test_product_catalog_allocation_and_confirmed_release(self):
         token = "build-test"

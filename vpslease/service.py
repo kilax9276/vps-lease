@@ -309,9 +309,11 @@ class Service:
     @staticmethod
     def change(db, row, phase, now, *, resource=None, error=None):
         fields = (phase, canonical(resource) if resource else None, canonical(error) if error else None)
-        if fields != (row["phase"], row["resource"], row["error"]):
-            db.execute(
-                """UPDATE leases SET phase=?,resource=?,error=?,revision=revision+1,updated=?
-                          WHERE owner=? AND id=?""",
-                (*fields, now, row["owner"], row["id"]),
-            )
+        if fields == (row["phase"], row["resource"], row["error"]):
+            return False
+        updated = db.execute(
+            """UPDATE leases SET phase=?,resource=?,error=?,revision=revision+1,updated=?
+                      WHERE owner=? AND id=? AND revision=?""",
+            (*fields, now, row["owner"], row["id"], row["revision"]),
+        )
+        return updated.rowcount == 1

@@ -1,6 +1,8 @@
+import fcntl
 import json
 import logging
 import uuid
+from pathlib import Path
 
 from .common import instant, stamp
 from .db import transaction
@@ -16,6 +18,16 @@ class Worker:
         self.provider = service.provider
 
     def tick(self):
+        ledger = Path(self.service.path).resolve()
+        # Only the worker owns operation transitions, including across service processes.
+        with ledger.with_name(ledger.name + ".reconcile.lock").open("ab") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            self._tick()
+
+    def _tick(self):
         with transaction(self.service.path, False) as db:
             keys = db.execute("SELECT owner,id FROM leases WHERE phase!='deleted' ORDER BY rowid").fetchall()
         for owner, key in keys:
@@ -38,8 +50,8 @@ class Worker:
                         phase = "allocating"
                     if phase != "deleting" and not exc.body["retryable"]:
                         phase = "failed"
-                    self.service.change(db, row, phase, when, error=exc.body)
-                    if phase == "failed":
+                    changed = self.service.change(db, row, phase, when, error=exc.body)
+                    if changed and phase == "failed":
                         self.service.cascade(db, row, when)
 
     def run(self, stop, interval):
@@ -56,6 +68,17 @@ class Worker:
             (row["owner"], row["id"], action),
         ).fetchone()
 
+    @staticmethod
+    def _provider_call(db, call, *args):
+        # Flush operation evidence before crossing the provider boundary. The worker
+        # lock stays held, so API clients can record new intents without starting
+        # a second reconciliation. Status writes compare the original revision.
+        db.commit()
+        try:
+            return call(*args)
+        finally:
+            db.execute("BEGIN IMMEDIATE")
+
     def _advance(self, db, spec, op):
         # Commit a sending marker one pass BEFORE crossing the provider boundary.
         rid = op["request_id"]
@@ -63,10 +86,10 @@ class Worker:
             db.execute("INSERT OR REPLACE INTO dispatches VALUES(?,?)", (rid, stamp(self.service.now())))
             db.execute("UPDATE operations SET state='sending' WHERE request_id=?", (rid,))
         elif op["state"] == "sending":
-            name = self.provider.find_operation(spec, op["action"], rid)
+            name = self._provider_call(db, self.provider.find_operation, spec, op["action"], rid)
             if name is None:
                 if op["action"] == "insert":
-                    vm = self.provider.get(spec, "instances")
+                    vm = self._provider_call(db, self.provider.get, spec, "instances")
                     if vm:
                         actual = owned(spec, vm, None)
                         db.execute(
@@ -84,7 +107,7 @@ class Worker:
                             "uncertain-dispatch", "Old unconfirmed dispatch needs provider reconciliation"
                         )
                 try:
-                    name = self.provider.submit(spec, op["action"], rid)
+                    name = self._provider_call(db, self.provider.submit, spec, op["action"], rid)
                 except ProviderError as exc:
                     if op["action"] != "insert" and exc.body["code"] in ("google-401", "google-403"):
                         db.execute("UPDATE operations SET state='planned' WHERE request_id=?", (rid,))
@@ -93,7 +116,7 @@ class Worker:
                     raise
             db.execute("UPDATE operations SET state='pending',operation=? WHERE request_id=?", (name, rid))
         elif op["state"] == "pending":
-            result = self.provider.poll(spec, op["operation"], rid, op["action"])
+            result = self._provider_call(db, self.provider.poll, spec, op["operation"], rid, op["action"])
             if result["done"]:
                 state = "error" if result["error"] else "done"
                 db.execute(
@@ -108,7 +131,7 @@ class Worker:
 
     def _inventory(self, db, row, spec, kind, expected=None):
         try:
-            item = self.provider.get(spec, kind)
+            item = self._provider_call(db, self.provider.get, spec, kind)
         except ProviderError as exc:
             if row["phase"] == "deleting" or not exc.body["retryable"]:
                 raise
@@ -148,14 +171,14 @@ class Worker:
         if vm is None or vm["status"] == "TERMINATED":
             lost = "preempted" if spec["market"] == "spot" else "failed"
             message = "Provider reports VM absent" if vm is None else "Provider reports VM TERMINATED"
-            change(
+            if change(
                 db,
                 row,
                 lost,
                 when,
                 error=dict(code="instance-lost", message=message, retryable=False),
-            )
-            self.service.cascade(db, row, when)
+            ):
+                self.service.cascade(db, row, when)
             return
         disk = self._inventory(db, row, spec, "disks")
         view = resource_view(spec, vm) if disk else None
@@ -178,7 +201,7 @@ class Worker:
         for kind, action in (("instances", "delete-vm"), ("disks", "delete-disk")):
             op = self._operation(db, row, action)
             if op["state"] == "sending":
-                recovered = self.provider.find_operation(spec, action, op["request_id"])
+                recovered = self._provider_call(db, self.provider.find_operation, spec, action, op["request_id"])
                 if recovered:
                     db.execute(
                         "UPDATE operations SET state='pending',operation=? WHERE request_id=?",

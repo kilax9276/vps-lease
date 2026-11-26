@@ -1,11 +1,13 @@
 import copy
 import json
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from vpslease.common import Problem, canonical, stamp, utc, validate
@@ -95,6 +97,43 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.s.list("lab")["items"], [view])
         with transaction(self.p.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM ops").fetchone()[0], 1)
+
+    def test_delete_during_provider_submit_preserves_operation_and_serializes_workers(self):
+        self.put()
+        self.ticks(2)
+        calls = []
+        requested, respond = threading.Event(), threading.Event()
+        original = self.p.submit
+
+        def delayed_submit(spec, action, request_id):
+            calls.append((action, request_id))
+            requested.set()
+            self.assertTrue(respond.wait(6))
+            return original(spec, action, request_id)
+
+        with patch.object(self.p, "submit", side_effect=delayed_submit), ThreadPoolExecutor(3) as pool:
+            in_flight = pool.submit(self.w.tick)
+            try:
+                self.assertTrue(requested.wait(2))
+                second_worker = Worker(self.s)
+                pool.submit(second_worker.tick).result(timeout=2)
+                self.assertEqual(len(calls), 1)
+                cancelled = pool.submit(self.s.delete, "lab", self.key).result(timeout=2)
+                self.assertEqual(cancelled["phase"], "deleting")
+            finally:
+                respond.set()
+            in_flight.result(timeout=2)
+        with transaction(self.s.path, False) as db:
+            op = db.execute("SELECT * FROM operations WHERE lease=? AND action='insert'", (self.key,)).fetchone()
+        self.assertEqual(op["state"], "pending")
+        self.assertTrue(op["operation"])
+        self.assertEqual(calls, [("insert", op["request_id"])])
+        self.restart()
+        self.ticks()
+        self.phase("deleted")
+        spec = self.spec()
+        self.assertIsNone(self.p.get(spec, "instances"))
+        self.assertIsNone(self.p.get(spec, "disks"))
 
     def test_delete_during_ambiguous_insert(self):
         self.put()
