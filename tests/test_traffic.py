@@ -1,12 +1,12 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from vpslease.common import stamp
 from vpslease.db import DDL, initialize, transaction
-from vpslease.traffic import GIB, billing_month, collect, price_traffic
+from vpslease.traffic import GIB, billing_month, collect, price_traffic, read_archived_samples
 
 
 TIERS = [{"start_gib": str(start), "usd_per_gib": rate} for start, rate in (
@@ -95,6 +95,20 @@ class TrafficTests(unittest.TestCase):
             self.assertIsNone(rows["one"]["estimated_usd"])
             self.assertIsNone(rows["two"]["egress_bytes"])
             self.assertEqual(rows["two"]["errors"]["egress"], "monitoring-403")
+
+            reject.clear()
+            path = Path(directory) / "2026-11.json"
+            path.write_text(json.dumps(report))
+            self.assertEqual(read_archived_samples(path, "2026-11"), {})
+            settled = collect(config, ledger, transport, now + timedelta(minutes=5))
+            path.write_text(json.dumps(settled))
+            samples = read_archived_samples(path, "2026-11")
+            self.assertEqual(set(samples), {("two", "2")})
+            self.assertEqual(read_archived_samples(path, "2026-10"), {})
+            seen.clear()
+            updated = collect(config, ledger, transport, now + timedelta(minutes=20), archived_samples=samples)
+            self.assertEqual(seen, [("one", "ingress"), ("one", "ingress"), ("one", "egress"), ("one", "egress")])
+            self.assertEqual(updated["leases"], settled["leases"])
 
     def test_collector_skips_only_denied_project_for_current_run(self):
         now = datetime(2026, 11, 26, 16, tzinfo=timezone.utc)

@@ -18,7 +18,12 @@ const date = value => value ? `${dateFormat.format(new Date(value))} UTC` : "—
 const usd = value => value === null || value === undefined ? "Нет оценки" : `$${numberFormat.format(Number(value))}`;
 const periodTotal = period => period.total_usd === null ? "Неполная оценка" : usd(period.total_usd);
 const hours = value => `${numberFormat.format(value)} ч`;
-const gib = value => value === null || value === undefined ? "Нет данных" : `${numberFormat.format(value / 1073741824)} GiB`;
+function trafficSize(bytes) {
+  if (bytes === null || bytes === undefined) return "Нет данных";
+  for (const [unit, divisor] of [["GiB", 1024 ** 3], ["MiB", 1024 ** 2], ["KiB", 1024], ["байт", 1]]) {
+    if (bytes >= divisor || divisor === 1) return `${numberFormat.format(bytes / divisor)} ${unit}`;
+  }
+}
 const archiveSize = value => Number.isFinite(value) ? `${numberFormat.format(value)} байт` : null;
 let pages = {leases: 1, groups: 1};
 let activeRequest;
@@ -94,8 +99,8 @@ function leaseRow(lease) {
     chargeDetails(list, lease.estimate?.hourly || []);
     periodDetails(list, lease.estimate?.period);
     if (lease.traffic) {
-      detail(list, "Получено из интернета", gib(lease.traffic.ingress_bytes));
-      detail(list, "Отправлено в интернет", gib(lease.traffic.egress_bytes));
+      detail(list, "Получено из интернета", trafficSize(lease.traffic.ingress_bytes));
+      detail(list, "Отправлено в интернет", trafficSize(lease.traffic.egress_bytes));
       detail(list, "Исходящий трафик за месяц", usd(lease.traffic.estimated_usd));
     }
     for (const op of lease.operations) {
@@ -209,8 +214,8 @@ function render(data) {
   if (data.traffic) {
     const usage = data.traffic;
     byId("traffic-month").textContent = usage.month;
-    byId("traffic-in").textContent = gib(usage.ingress_bytes);
-    byId("traffic-out").textContent = gib(usage.egress_bytes);
+    byId("traffic-in").textContent = trafficSize(usage.ingress_bytes);
+    byId("traffic-out").textContent = trafficSize(usage.egress_bytes);
     byId("traffic-cost").textContent = usd(usage.estimated_usd);
     const coverage = usage.measured_through
       ? `Данные до ${date(usage.measured_through)}. Аренд с измерениями входящего ${usage.measured_ingress} из ${usage.leases}, исходящего ${usage.measured_egress} из ${usage.leases}.`

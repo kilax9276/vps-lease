@@ -87,7 +87,7 @@ def price_traffic(total_bytes, tiers):
     return amount
 
 
-def collect(config, database, transport, now, month=None):
+def collect(config, database, transport, now, month=None, *, archived_samples=None):
     month = billing_month(now, month)
     start = datetime.fromisoformat(month + "-01").replace(tzinfo=PACIFIC)
     following = (start + timedelta(days=32)).replace(day=1)
@@ -111,7 +111,8 @@ def collect(config, database, transport, now, month=None):
         spec, instance = json.loads(lease["spec"]), lease["instance"]
         if not instance and lease["insert_state"] in (None, "planned"):
             continue
-        stop = min(end, instant(lease["updated"])) if lease["phase"] == "deleted" else end
+        deleted_at = instant(lease["updated"]) if lease["phase"] == "deleted" else None
+        stop = min(end, deleted_at) if deleted_at else end
         if stop <= start:
             continue
         project, zone = spec["project"], spec["zone"]
@@ -119,15 +120,24 @@ def collect(config, database, transport, now, month=None):
             raise ValueError("Invalid recorded provider identity")
         record = dict(owner=lease["owner"], lease_id=lease["id"], ingress_bytes=None, egress_bytes=None,
                       estimated_usd=None, errors={})
+        finalized = instance and deleted_at and deleted_at <= end
+        sample = dict(project=project, zone=zone, instance=instance, through=stamp(stop)) if finalized else None
+        cached = (archived_samples or {}).get((lease["owner"], lease["id"]))
+        if not sample or not cached or cached.get("archived_sample") != sample:
+            cached = None
         for direction in ("ingress", "egress"):
+            field = direction + "_bytes"
             if not instance:
                 record["errors"][direction] = "instance-unconfirmed"
+                continue
+            if cached is not None:
+                record[field] = cached[field]
                 continue
             if project in denied_projects:
                 record["errors"][direction] = "monitoring-403"
                 continue
             try:
-                record[direction + "_bytes"] = measured_bytes(transport, project, zone, instance, start, stop, direction)
+                record[field] = measured_bytes(transport, project, zone, instance, start, stop, direction)
             except ProviderError as exc:
                 code = exc.body["code"]
                 record["errors"][direction] = code
@@ -135,6 +145,8 @@ def collect(config, database, transport, now, month=None):
                     denied_projects.add(project)
             except (KeyError, TypeError, ValueError):
                 record["errors"][direction] = "monitoring-format"
+        if sample and not record["errors"]:
+            record["archived_sample"] = sample
         records.append(record)
         if spec["network"]["tier"] != "standard":
             continue
@@ -162,6 +174,19 @@ def collect(config, database, transport, now, month=None):
     return dict(month=month, collected_at=stamp(now), measured_through=stamp(end), leases=records)
 
 
+def read_archived_samples(path, month):
+    try:
+        report = json.loads(path.read_text())
+        if report["month"] == month:
+            return {(row["owner"], row["lease_id"]): row for row in report["leases"]
+                    if row.get("archived_sample") and not row["errors"] and all(
+                        row[field] is None or type(row[field]) is int and row[field] >= 0
+                        for field in ("ingress_bytes", "egress_bytes"))}
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return {}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
@@ -172,16 +197,20 @@ def main():
     if config["provider"] != "gce":
         parser.error("Cloud Monitoring requires a GCE lease ledger")
     tariff_path = args.config.parent / config["tariffs_file"] if "tariffs_file" in config else None
-    report = collect(with_tariffs(config, tariff_path), args.state / "leases.sqlite",
-                     ComputeTransport(os.environ["LEASE_GOOGLE_TOKEN_FILE"]), utc(), args.month)
+    now = utc()
+    month = billing_month(now, args.month)
     directory = args.state / "traffic"
+    output = directory / (month + ".json")
+    samples = read_archived_samples(output, month) if args.month is None else None
+    report = collect(with_tariffs(config, tariff_path), args.state / "leases.sqlite",
+                     ComputeTransport(os.environ["LEASE_GOOGLE_TOKEN_FILE"]), now, month, archived_samples=samples)
     directory.mkdir(mode=0o700, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as temp:
         try:
             json.dump(report, temp)
             temp.flush()
             os.fsync(temp.fileno())
-            os.replace(temp.name, directory / (report["month"] + ".json"))
+            os.replace(temp.name, output)
         finally:
             Path(temp.name).unlink(missing_ok=True)
 

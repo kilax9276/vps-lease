@@ -2,7 +2,7 @@
 Description=Collect measured VPS Lease internet traffic
 After=network-online.target vps-lease-google-token.service
 Wants=network-online.target
-Requires=vps-lease-google-token.service
+ConditionPathExists=/run/vps-lease-auth/google.oauth
 
 [Service]
 Type=oneshot
