@@ -983,6 +983,9 @@
         "cleanup_pending": {
           "type": "boolean"
         },
+        "cleanup_error": {
+          "$ref": "#/$defs/Error"
+        },
         "error": {
           "$ref": "#/$defs/Error"
         }
@@ -996,6 +999,15 @@
       ],
       "additionalProperties": false,
       "allOf": [
+        {
+          "if": {"required": ["cleanup_error"]},
+          "then": {
+            "properties": {
+              "phase": {"enum": ["degraded", "failed"]},
+              "cleanup_pending": {"const": true}
+            }
+          }
+        },
         {
           "if": {"properties": {"phase": {"enum": ["bootstrapping", "detaching"]}}},
           "then": {"required": ["request", "generation", "lease_id"]}
