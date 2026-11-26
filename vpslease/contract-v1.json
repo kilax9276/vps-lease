@@ -1,0 +1,1328 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VPS Lease / Spotbridge 2.0 v1",
+  "$defs": {
+    "Geo": {
+      "type": "object",
+      "properties": {
+        "country": {
+          "type": "string",
+          "pattern": "^[A-Z]{2}$"
+        },
+        "region": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "zone": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "strict_ip_country": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "country",
+        "region"
+      ],
+      "additionalProperties": false
+    },
+    "Market": {
+      "enum": [
+        "spot",
+        "standard"
+      ]
+    },
+    "Purpose": {
+      "enum": [
+        "test",
+        "exit",
+        "relay"
+      ]
+    },
+    "Network": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "enum": [
+            "ipv4",
+            "ipv6",
+            "dual"
+          ]
+        },
+        "tier": {
+          "enum": [
+            "standard",
+            "premium"
+          ]
+        }
+      },
+      "required": [
+        "family",
+        "tier"
+      ],
+      "additionalProperties": false
+    },
+    "Error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "additionalProperties": false
+    },
+    "IPv4": {
+      "type": "string",
+      "format": "ipv4"
+    },
+    "IPv6": {
+      "type": "string",
+      "format": "ipv6"
+    },
+    "IPSet": {
+      "type": "object",
+      "properties": {
+        "ipv4": {
+          "$ref": "#/$defs/IPv4"
+        },
+        "ipv6": {
+          "$ref": "#/$defs/IPv6"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "LeaseCreate": {
+      "type": "object",
+      "properties": {
+        "purpose": {
+          "$ref": "#/$defs/Purpose"
+        },
+        "geo": {
+          "$ref": "#/$defs/Location"
+        },
+        "market": {
+          "$ref": "#/$defs/Market"
+        },
+        "machine_type": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "template_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "network": {
+          "$ref": "#/$defs/Network"
+        },
+        "bootstrap_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "plan_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "purpose",
+        "geo",
+        "market",
+        "machine_type",
+        "template_id",
+        "network"
+      ],
+      "additionalProperties": false
+    },
+    "LeaseResource": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "enum": [
+            "gce"
+          ]
+        },
+        "instance_id": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "region": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "zone": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "addresses": {
+          "$ref": "#/$defs/IPSet"
+        },
+        "project_number": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "required": [
+        "provider",
+        "project_number",
+        "instance_id",
+        "region",
+        "zone",
+        "addresses"
+      ],
+      "additionalProperties": false
+    },
+    "LeaseStatus": {
+      "type": "object",
+      "properties": {
+        "lease_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "phase": {
+          "enum": [
+            "requested",
+            "allocating",
+            "resource_ready",
+            "preempted",
+            "failed",
+            "deleting",
+            "deleted"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "request": {
+          "$ref": "#/$defs/LeaseRequestView"
+        },
+        "resource": {
+          "$ref": "#/$defs/LeaseResource"
+        },
+        "cleanup_pending": {
+          "type": "boolean"
+        },
+        "error": {
+          "$ref": "#/$defs/Error"
+        }
+      },
+      "required": [
+        "lease_id",
+        "phase",
+        "revision",
+        "updated_at",
+        "cleanup_pending"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "resource_ready"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "resource"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "deleted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "cleanup_pending": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "resource_ready"
+              },
+              "request": {
+                "properties": {
+                  "network": {
+                    "properties": {
+                      "family": {
+                        "const": "ipv4"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resource": {
+                "properties": {
+                  "addresses": {
+                    "required": [
+                      "ipv4"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "resource_ready"
+              },
+              "request": {
+                "properties": {
+                  "network": {
+                    "properties": {
+                      "family": {
+                        "const": "ipv6"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resource": {
+                "properties": {
+                  "addresses": {
+                    "required": [
+                      "ipv6"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "resource_ready"
+              },
+              "request": {
+                "properties": {
+                  "network": {
+                    "properties": {
+                      "family": {
+                        "const": "dual"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resource": {
+                "properties": {
+                  "addresses": {
+                    "required": [
+                      "ipv4",
+                      "ipv6"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "not": {
+                  "const": "deleted"
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "request"
+            ]
+          }
+        }
+      ]
+    },
+    "GroupCreate": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "all_or_cleanup",
+            "partial"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "lease_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "request": {
+                "$ref": "#/$defs/LeaseCreate"
+              }
+            },
+            "required": [
+              "lease_id",
+              "request"
+            ],
+            "additionalProperties": false
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "mode",
+        "members"
+      ],
+      "additionalProperties": false
+    },
+    "GroupStatus": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "mode": {
+          "enum": [
+            "all_or_cleanup",
+            "partial"
+          ]
+        },
+        "phase": {
+          "enum": [
+            "requested",
+            "allocating",
+            "ready",
+            "partial",
+            "failed",
+            "deleting",
+            "deleted"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LeaseStatus"
+          }
+        }
+      },
+      "required": [
+        "group_id",
+        "phase",
+        "revision",
+        "updated_at",
+        "members"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "not": {
+                  "const": "deleted"
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "mode"
+            ]
+          }
+        }
+      ]
+    },
+    "PlanCreate": {
+      "type": "object",
+      "properties": {
+        "purpose": {
+          "$ref": "#/$defs/Purpose"
+        },
+        "strategy": {
+          "enum": [
+            "lowest_cost",
+            "exact"
+          ]
+        },
+        "allowed_markets": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Market"
+          }
+        },
+        "allowed_locations": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Location"
+          }
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "duration_hours": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "egress_gib": {
+          "type": "number",
+          "minimum": 0
+        },
+        "min_vcpus": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_ram_mib": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "architecture": {
+          "enum": [
+            "x86_64",
+            "aarch64"
+          ]
+        },
+        "template_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "network": {
+          "$ref": "#/$defs/Network"
+        },
+        "machine_type": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "purpose",
+        "strategy",
+        "allowed_markets",
+        "allowed_locations",
+        "count",
+        "template_id",
+        "network"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "strategy": {
+                "const": "exact"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "machine_type"
+            ]
+          }
+        }
+      ]
+    },
+    "Estimate": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "enum": [
+            "compute",
+            "disk",
+            "ipv4",
+            "ipv6",
+            "traffic"
+          ]
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)?$"
+        },
+        "basis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "item",
+        "currency",
+        "basis",
+        "source",
+        "observed_at"
+      ],
+      "additionalProperties": false
+    },
+    "PlanView": {
+      "type": "object",
+      "properties": {
+        "plan_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "issued_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "valid_until": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "request": {
+                "$ref": "#/$defs/LeaseCreate"
+              },
+              "estimates": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Estimate"
+                }
+              },
+              "per_node_total": {
+                "type": "string",
+                "pattern": "^[0-9]+(\\.[0-9]+)?$"
+              },
+              "group_total": {
+                "type": "string",
+                "pattern": "^[0-9]+(\\.[0-9]+)?$"
+              },
+              "capacity": {
+                "enum": [
+                  "available",
+                  "unavailable",
+                  "unknown"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 200
+                }
+              }
+            },
+            "required": [
+              "request",
+              "estimates"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "plan_id",
+        "issued_at",
+        "valid_until",
+        "complete",
+        "candidates"
+      ],
+      "additionalProperties": false
+    },
+    "ExitCreate": {
+      "type": "object",
+      "properties": {
+        "ingress_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "route_ref": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "geo": {
+          "$ref": "#/$defs/Geo"
+        },
+        "market": {
+          "$ref": "#/$defs/Market"
+        },
+        "receiver_profile": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "network": {
+          "$ref": "#/$defs/Network"
+        },
+        "machine_type": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        }
+      },
+      "required": [
+        "ingress_id",
+        "route_ref",
+        "geo",
+        "market",
+        "receiver_profile",
+        "network"
+      ],
+      "additionalProperties": false
+    },
+    "Binding": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "mvpn_mtls_v1"
+          ]
+        },
+        "generation": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "addresses": {
+          "$ref": "#/$defs/IPSet"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "server_identity": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "bundle_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "type",
+        "generation",
+        "addresses",
+        "port",
+        "server_identity"
+      ],
+      "additionalProperties": false
+    },
+    "GeoEvidence": {
+      "type": "object",
+      "properties": {
+        "ipv4": {
+          "type": "object",
+          "properties": {
+            "country": {
+              "type": "string",
+              "pattern": "^[A-Z]{2}$"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "address": {
+              "$ref": "#/$defs/IPv4"
+            },
+            "verdict": {
+              "enum": [
+                "matched",
+                "mismatch",
+                "unknown"
+              ]
+            }
+          },
+          "required": [
+            "source",
+            "observed_at",
+            "address",
+            "verdict"
+          ],
+          "additionalProperties": false
+        },
+        "ipv6": {
+          "type": "object",
+          "properties": {
+            "country": {
+              "type": "string",
+              "pattern": "^[A-Z]{2}$"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "observed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "address": {
+              "$ref": "#/$defs/IPv6"
+            },
+            "verdict": {
+              "enum": [
+                "matched",
+                "mismatch",
+                "unknown"
+              ]
+            }
+          },
+          "required": [
+            "source",
+            "observed_at",
+            "address",
+            "verdict"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "Attachment": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "phase": {
+          "enum": [
+            "attached",
+            "detached"
+          ]
+        },
+        "probe_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "observed_egress": {
+          "$ref": "#/$defs/IPSet"
+        }
+      },
+      "required": [
+        "generation",
+        "phase"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "attached"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "probe_id",
+              "observed_egress"
+            ]
+          }
+        }
+      ]
+    },
+    "ExitStatus": {
+      "type": "object",
+      "properties": {
+        "exit_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "phase": {
+          "enum": [
+            "requested",
+            "leasing",
+            "bootstrapping",
+            "attachable",
+            "ready",
+            "degraded",
+            "failed",
+            "detaching",
+            "releasing",
+            "deleted"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "request": {
+          "$ref": "#/$defs/ExitCreate"
+        },
+        "generation": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "actual_geo": {
+          "$ref": "#/$defs/Geo"
+        },
+        "ip_geo": {
+          "$ref": "#/$defs/GeoEvidence"
+        },
+        "cleanup_pending": {
+          "type": "boolean"
+        },
+        "error": {
+          "$ref": "#/$defs/Error"
+        }
+      },
+      "required": [
+        "exit_id",
+        "phase",
+        "revision",
+        "updated_at",
+        "cleanup_pending"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "attachable",
+                  "ready"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "generation",
+              "lease_id",
+              "binding",
+              "ip_geo",
+              "actual_geo"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "deleted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "cleanup_pending": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "attachable",
+                  "ready"
+                ]
+              },
+              "request": {
+                "properties": {
+                  "network": {
+                    "properties": {
+                      "family": {
+                        "const": "ipv4"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "ip_geo": {
+                "required": [
+                  "ipv4"
+                ]
+              },
+              "binding": {
+                "properties": {
+                  "addresses": {
+                    "required": [
+                      "ipv4"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "attachable",
+                  "ready"
+                ]
+              },
+              "request": {
+                "properties": {
+                  "network": {
+                    "properties": {
+                      "family": {
+                        "const": "ipv6"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "ip_geo": {
+                "required": [
+                  "ipv6"
+                ]
+              },
+              "binding": {
+                "properties": {
+                  "addresses": {
+                    "required": [
+                      "ipv6"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "attachable",
+                  "ready"
+                ]
+              },
+              "request": {
+                "properties": {
+                  "network": {
+                    "properties": {
+                      "family": {
+                        "const": "dual"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "ip_geo": {
+                "required": [
+                  "ipv4",
+                  "ipv6"
+                ]
+              },
+              "binding": {
+                "properties": {
+                  "addresses": {
+                    "required": [
+                      "ipv4",
+                      "ipv6"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "not": {
+                  "const": "deleted"
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "request"
+            ]
+          }
+        }
+      ]
+    },
+    "Catalog": {
+      "type": "object",
+      "properties": {
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "geo": {
+                "$ref": "#/$defs/Location"
+              },
+              "market": {
+                "$ref": "#/$defs/Market"
+              },
+              "machine_type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "network": {
+                "$ref": "#/$defs/Network"
+              },
+              "template_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "capacity": {
+                "enum": [
+                  "available",
+                  "unavailable",
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "geo",
+              "market",
+              "machine_type",
+              "network",
+              "template_id",
+              "capacity"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "updated_at",
+        "options"
+      ],
+      "additionalProperties": false
+    },
+    "Location": {
+      "type": "object",
+      "properties": {
+        "country": {
+          "type": "string",
+          "pattern": "^[A-Z]{2}$"
+        },
+        "region": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "zone": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        }
+      },
+      "required": [
+        "country",
+        "region"
+      ],
+      "additionalProperties": false
+    },
+    "LeaseRequestView": {
+      "type": "object",
+      "properties": {
+        "purpose": {
+          "$ref": "#/$defs/Purpose"
+        },
+        "geo": {
+          "$ref": "#/$defs/Location"
+        },
+        "market": {
+          "$ref": "#/$defs/Market"
+        },
+        "machine_type": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "template_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "network": {
+          "$ref": "#/$defs/Network"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "plan_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "purpose",
+        "geo",
+        "market",
+        "machine_type",
+        "template_id",
+        "network"
+      ],
+      "additionalProperties": false
+    },
+    "ExitCatalog": {
+      "type": "object",
+      "properties": {
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "geo": {
+                "$ref": "#/$defs/Location"
+              },
+              "market": {
+                "$ref": "#/$defs/Market"
+              },
+              "machine_type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "network": {
+                "$ref": "#/$defs/Network"
+              },
+              "template_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "capacity": {
+                "enum": [
+                  "available",
+                  "unavailable",
+                  "unknown"
+                ]
+              },
+              "receiver_profile": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "geo",
+              "market",
+              "machine_type",
+              "network",
+              "template_id",
+              "capacity",
+              "receiver_profile"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "updated_at",
+        "options"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "mode": "all_or_cleanup",
+  "members": [
+    {
+      "lease_id": "18c3bc24-9b9e-40e2-8557-965504f034c0",
+      "request": {
+        "purpose": "test",
+        "geo": {
+          "country": "DE",
+          "region": "europe-west3"
+        },
+        "market": "spot",
+        "machine_type": "e2-micro",
+        "template_id": "ubuntu-ci-v1",
+        "network": {
+          "family": "dual",
+          "tier": "standard"
+        }
+      }
+    },
+    {
+      "lease_id": "f17c0356-46fc-47b5-8b84-9be20ea8a37a",
+      "request": {
+        "purpose": "test",
+        "geo": {
+          "country": "DE",
+          "region": "europe-west3"
+        },
+        "market": "standard",
+        "machine_type": "e2-micro",
+        "template_id": "ubuntu-ci-v1",
+        "network": {
+          "family": "dual",
+          "tier": "standard"
+        }
+      }
+    }
+  ]
+}

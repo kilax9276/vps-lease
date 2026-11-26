@@ -1,0 +1,190 @@
+import json
+import uuid
+from datetime import timedelta
+from decimal import Decimal
+
+from . import catalog
+from .common import Problem, canonical, digest, identifier, instant, stamp, utc, validate
+from .db import DDL, initialize, transaction
+
+
+class Service:
+    def __init__(self, db_path, config, provider, now=utc):
+        self.path, self.config, self.provider, self.now = db_path, config, provider, now
+        initialize(db_path, DDL)
+
+    def options(self, owner, filters):
+        return dict(updated_at=stamp(self.now()),
+                    options=catalog.options(self.config, self.config["projects"][owner], filters))
+
+    def plan(self, owner, request):
+        validate("PlanCreate", request)
+        now = self.now()
+        result = catalog.plan(self.config, self.config["projects"][owner], request, now)
+        selected = [c["request"] for c in result["candidates"]]
+        with transaction(self.path) as db:
+            db.execute("DELETE FROM plans WHERE expires<=?", (stamp(now),))
+            db.execute("INSERT INTO plans VALUES(?,?,?,?,?)",
+                       (owner, result["plan_id"], request["count"], result["valid_until"], canonical(selected)))
+        return result
+
+    def put(self, owner, obj_id, body, group=False):
+        obj_id = identifier(obj_id)
+        validate("GroupCreate" if group else "LeaseCreate", body)
+        members = body["members"] if group else [dict(lease_id=obj_id, request=body)]
+        keys = [identifier(m["lease_id"]) for m in members]
+        if len(set(keys)) != len(keys):
+            raise Problem(409, "duplicate-member", "A group must contain distinct lease IDs")
+        fingerprint = digest(body)
+        with transaction(self.path) as db:
+            existing = self._row(db, owner, obj_id, group)
+            if existing:
+                if existing["fingerprint"] and existing["fingerprint"] != fingerprint:
+                    raise Problem(409, "intent-conflict", "ID has a different immutable request")
+                if not group and existing["gid"]:
+                    raise Problem(409, "group-member", "Lease is already assigned to a group")
+                return self._view(db, existing, group)
+            now = self.now()
+            policy = self.config["projects"][owner]
+            rows = db.execute("SELECT hourly FROM leases WHERE owner=? AND phase!='deleted'", (owner,)).fetchall()
+            if len(rows) + len(keys) > policy["quota"]:
+                raise Problem(409, "quota-exceeded", "Active and unconfirmed resources consume project quota")
+            hourly = sum(Decimal(r["hourly"]) for r in rows)
+            if group:
+                db.execute("INSERT INTO groups_(owner,id,fingerprint,mode,updated) VALUES(?,?,?,?,?)",
+                           (owner, obj_id, fingerprint, body["mode"], stamp(now)))
+            for member, key in zip(members, keys):
+                if group and self._row(db, owner, key):
+                    raise Problem(409, "member-reserved", "Member ID is already reserved")
+                req = member["request"]
+                pid = req.get("plan_id")
+                if pid:
+                    plan = db.execute("SELECT * FROM plans WHERE owner=? AND id=?", (owner, pid)).fetchone()
+                    selection = {k: v for k, v in req.items() if k not in ("expires_at", "bootstrap_ref")}
+                    if (not plan or instant(plan["expires"]) <= now or plan["count"] != len(keys)
+                            or selection not in json.loads(plan["selections"])
+                            or any(m["request"].get("plan_id") != pid for m in members)):
+                        raise Problem(409, "plan-mismatch", "Plan expired or differs from this project or selection")
+                option = catalog.exact(self.config, policy, req)
+                rate = catalog.total(catalog.estimates(self.config, option, 1, 0, now))
+                if rate is None or hourly + rate > Decimal(policy["max_hourly_usd"]):
+                    raise Problem(409, "budget", "Hourly resource estimate exceeds policy or is unknown")
+                hourly += rate
+                self._reserve(db, owner, key, obj_id if group else None, req, option, rate, policy, now)
+            return self._view(db, self._row(db, owner, obj_id, group), group)
+
+    def _reserve(self, db, owner, key, gid, req, option, rate, policy, now):
+        if "bootstrap_ref" in req:
+            raise Problem(422, "bootstrap-unconfigured", "Project has no approved bootstrap reference issuer")
+        latest = now + timedelta(hours=policy["max_hours"])
+        deadline = instant(req["expires_at"]) if "expires_at" in req else None
+        if deadline and not now < deadline <= latest:
+            raise Problem(422, "invalid-expiry", "Expiry must be in the future within project TTL")
+        if req["purpose"] == "test" and deadline is None:
+            deadline = latest
+        allocation = str(uuid.uuid4())
+        region = option["geo"]["region"]
+        spec = dict(project=policy["project"], project_number=policy["project_number"], lease=key,
+                    zone=option["geo"]["zone"], region=region, allocation=allocation, name="lease-" + allocation,
+                    market=req["market"], machine=req["machine_type"], network=req["network"],
+                    subnet=self.config["regions"][region]["subnet"],
+                    image=self.config["templates"][req["template_id"]]["image"])
+        db.execute("""INSERT INTO leases(owner,id,gid,fingerprint,request,spec,phase,updated,deadline,hourly)
+                      VALUES(?,?,?,?,?,?,'requested',?,?,?)""",
+                   (owner, key, gid, digest(req), canonical(req), canonical(spec), stamp(now),
+                    stamp(deadline) if deadline else None, str(rate)))
+        for action in ("insert", "delete-vm", "delete-disk"):
+            db.execute("INSERT INTO operations(owner,lease,action,request_id) VALUES(?,?,?,?)",
+                       (owner, key, action, str(uuid.uuid4())))
+
+    @staticmethod
+    def _row(db, owner, obj_id, group=False):
+        table = "groups_" if group else "leases"
+        return db.execute(f"SELECT * FROM {table} WHERE owner=? AND id=?", (owner, obj_id)).fetchone()
+
+    @staticmethod
+    def _lease(row):
+        view = dict(lease_id=row["id"], phase=row["phase"], revision=row["revision"], updated_at=row["updated"],
+                    cleanup_pending=row["phase"] in ("failed", "preempted", "deleting")
+                    or bool(row["error"] and row["phase"] == "allocating"))
+        for field in ("request", "resource", "error"):
+            if row[field]:
+                view[field] = json.loads(row[field])
+        return view
+
+    def _view(self, db, row, group):
+        if row is None:
+            raise Problem(404, "not-found", "Unknown ID")
+        if not group:
+            return self._lease(row)
+        members = [self._lease(r) for r in db.execute(
+            "SELECT * FROM leases WHERE owner=? AND gid=? ORDER BY rowid", (row["owner"], row["id"]))]
+        phases = {m["phase"] for m in members}
+        if not members or phases == {"deleted"}:
+            phase = "deleted"
+        elif row["removing"] or phases == {"deleting"}:
+            phase = "deleting"
+        elif phases == {"resource_ready"}:
+            phase = "ready"
+        elif phases == {"requested"}:
+            phase = "requested"
+        elif phases <= {"failed", "preempted","deleted"}:
+            phase = "failed"
+        elif phases & {"failed", "preempted", "deleted", "deleting"}:
+            phase = "partial"
+        else:
+            phase = "allocating"
+        view = dict(group_id=row["id"], members=members, phase=phase,
+                    revision=1 + row["removing"] + sum(m["revision"] - 1 for m in members),
+                    updated_at=max([row["updated"]] + [m["updated_at"] for m in members]))
+        if row["mode"]:
+            view["mode"] = row["mode"]
+        return view
+
+    def get(self, owner, obj_id, group=False):
+        with transaction(self.path, False) as db:
+            return self._view(db, self._row(db, owner, identifier(obj_id), group), group)
+
+    def list(self, owner, group=False, cursor="", limit=50):
+        table = "groups_" if group else "leases"
+        if not 1 <= limit <= 100:
+            raise Problem(400, "invalid-limit", "Limit must be 1 through 100")
+        with transaction(self.path, False) as db:
+            rows = db.execute(f"SELECT * FROM {table} WHERE owner=? AND id>? ORDER BY id LIMIT ?",
+                              (owner, identifier(cursor) if cursor else "", limit + 1)).fetchall()
+            return dict(items=[self._view(db, r, group) for r in rows[:limit]],
+                        next_cursor=rows[limit-1]["id"] if len(rows) > limit else None)
+
+    def delete(self, owner, obj_id, group=False):
+        obj_id = identifier(obj_id)
+        now = stamp(self.now())
+        with transaction(self.path) as db:
+            row = self._row(db, owner, obj_id, group)
+            if row is None:
+                if group:
+                    db.execute("INSERT INTO groups_(owner,id,updated,removing) VALUES(?,?,?,1)", (owner,obj_id,now))
+                else:
+                    db.execute("INSERT INTO leases(owner,id,updated,phase) VALUES(?,?,?,'deleted')", (owner,obj_id,now))
+            elif group:
+                self.remove_group(db, owner, obj_id, now)
+            else:
+                if row["phase"] not in ("deleted", "deleting"):
+                    self.change(db, row, "deleting", now)
+                self.cascade(db, row, now)
+            return self._view(db, self._row(db, owner, obj_id, group), group)
+
+    def remove_group(self, db, owner, gid, now):
+        db.execute("UPDATE groups_ SET removing=1,updated=? WHERE owner=? AND id=? AND removing=0", (now, owner, gid))
+        db.execute("""UPDATE leases SET phase='deleting', revision=revision+1, updated=?
+                      WHERE owner=? AND gid=? AND phase NOT IN ('deleting','deleted')""", (now, owner, gid))
+
+    def cascade(self, db, row, now):
+        if row["gid"] and self._row(db, row["owner"], row["gid"], True)["mode"] == "all_or_cleanup":
+            self.remove_group(db, row["owner"], row["gid"], now)
+
+    @staticmethod
+    def change(db, row, phase, now, *, resource=None, error=None):
+        fields = (phase, canonical(resource) if resource else None, canonical(error) if error else None)
+        if fields != (row["phase"], row["resource"], row["error"]):
+            db.execute("""UPDATE leases SET phase=?,resource=?,error=?,revision=revision+1,updated=?
+                          WHERE owner=? AND id=?""", (*fields, now, row["owner"], row["id"]))

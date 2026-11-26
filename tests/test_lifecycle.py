@@ -1,0 +1,243 @@
+import copy
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+from uuid import uuid4
+
+from vpslease.common import Problem, canonical, stamp, utc, validate
+from vpslease.db import transaction
+from vpslease.service import Service
+from vpslease.simulator import Simulator
+from vpslease.worker import Worker
+
+
+def uid():
+    return str(uuid4())
+
+
+class Lifecycle(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.cfg = json.loads(Path("examples/simulator.json").read_text())
+        self.now = utc()
+        self.restart()
+        self.key = uid()
+        self.req = dict(geo=dict(country="DE", region="europe-west3"), purpose="test", market="spot",
+                        machine_type="e2-micro",template_id="ubuntu-ci-v1",network=dict(family="dual",tier="standard"))
+        self.put = lambda: self.s.put("lab",self.key,self.req)
+        self.get = lambda: self.s.get("lab",self.key)
+
+    def restart(self):
+        self.p = Simulator(self.root/"provider.sqlite")
+        self.s = Service(self.root/"service.sqlite",self.cfg,self.p,lambda:self.now)
+        self.w = Worker(self.s)
+
+    def spec(self, key=None):
+        with transaction(self.s.path) as db:
+            return json.loads(self.s._row(db,"lab",key or self.key)["spec"])
+
+    def ticks(self, count=15):
+        for _ in range(count):
+            self.w.tick()
+
+    def phase(self, phase):
+        view = self.get()
+        validate("LeaseStatus",view)
+        self.assertEqual(view["phase"],phase,view)
+        return view
+
+    def group(self, mode):
+        keys = [uid(),uid()]
+        req = dict(mode=mode,members=[dict(lease_id=k,request={**self.req,"market":m})
+                                      for k,m in zip(keys,["spot","standard"])])
+        return keys,req
+
+    def test_concurrent_retries_and_restart_ready(self):
+        with ThreadPoolExecutor(8) as pool:
+            views = list(pool.map(lambda _:self.put(),range(16)))
+        self.assertTrue(all(v == views[0] for v in views))
+        self.p.fault(self.spec(),"timeout")
+        self.ticks(3)
+        self.restart()
+        self.ticks()
+        view = self.phase("resource_ready")
+        self.assertEqual(set(view["resource"]["addresses"]),{"ipv4","ipv6"})
+        self.assertEqual(self.put(),view)
+        self.assertEqual(self.s.list("lab")["items"],[view])
+        with transaction(self.p.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM ops").fetchone()[0],1)
+
+    def test_delete_during_ambiguous_insert(self):
+        self.put()
+        spec = self.spec()
+        self.p.fault(spec,"timeout")
+        self.ticks(3)
+        self.assertIsNone(self.p.get(spec,"instances"))
+        self.s.delete("lab",self.key)
+        self.restart()
+        self.ticks()
+        final = self.phase("deleted")
+        self.assertEqual(self.s.delete("lab",self.key),final)
+        self.assertEqual(self.put(),final)
+        self.assertIsNone(self.p.get(spec,"instances"))
+        self.assertIsNone(self.p.get(spec,"disks"))
+        with transaction(self.s.path) as db:
+            rows = list(db.execute("SELECT * FROM operations"))
+        self.assertEqual(len({r["operation"] for r in rows}),3)
+        self.assertTrue(all(r["state"] == "done" for r in rows))
+
+    def test_forbidden_quota_expiry_and_restart(self):
+        self.cfg["projects"]["lab"]["quota"] = 1
+        self.req["market"] = "standard"
+        self.req["expires_at"] = stamp(self.now+timedelta(seconds=2))
+        self.put()
+        self.ticks()
+        self.phase("resource_ready")
+        self.now += timedelta(seconds=3)
+        spec = self.spec()
+        self.p.fault(spec,"forbidden")
+        self.ticks(5)
+        self.assertEqual(self.phase("deleting")["error"]["code"],"forbidden")
+        with self.assertRaises(Problem):
+            self.s.put("lab",uid(),self.req)
+        self.restart()
+        self.p.fault(spec,"forbidden",False)
+        self.ticks()
+        self.assertFalse(self.phase("deleted")["cleanup_pending"])
+
+    def test_ownership_and_same_name_in_other_zone(self):
+        self.put()
+        self.ticks()
+        spec = self.spec()
+        foreign = self.p.get(spec,"instances")
+        old = copy.deepcopy(foreign)
+        foreign["id"] = str(int(foreign["id"])+1)
+        key = self.p.key(spec)
+        with transaction(self.p.path) as db:
+            db.execute("UPDATE inventory SET body=? WHERE kind='instances'",(canonical(foreign),))
+            db.execute("INSERT INTO inventory VALUES(?,?,?,?,?)",(key[0],"europe-west3-b",key[2],"instances",canonical(old)))
+            db.execute("INSERT INTO inventory VALUES(?,?,?,?,?)",(*key,"firewall","{}"))
+        self.s.delete("lab",self.key)
+        self.ticks()
+        self.assertEqual(self.phase("deleting")["error"]["code"],"ownership-mismatch")
+        self.assertEqual(self.p.get(spec,"instances"),foreign)
+        with transaction(self.p.path) as db:
+            db.execute("UPDATE inventory SET body=? WHERE zone=? AND kind='instances'",(canonical(old),key[1]))
+        self.ticks()
+        self.phase("deleted")
+        self.assertEqual(self.p.get({**spec,"zone":"europe-west3-b"},"instances"),old)
+        self.assertEqual(self.p.get(spec,"firewall"),{})
+
+    def test_partial_group_preemption_and_foreign_tenant(self):
+        keys,req = self.group("partial")
+        self.s.put("lab",self.key,req,True)
+        self.p.fault(self.spec(keys[1]),"capacity")
+        self.ticks()
+        view = self.s.get("lab",self.key,True)
+        validate("GroupStatus",view)
+        self.assertEqual([v["phase"] for v in view["members"]],["resource_ready","failed"])
+        self.assertEqual(view["phase"],"partial")
+        spec = self.spec(keys[0])
+        with transaction(self.p.path) as db:
+            db.execute("DELETE FROM inventory WHERE project=? AND zone=? AND name=? AND kind='instances'",self.p.key(spec))
+        self.w.tick()
+        self.assertEqual(self.s.get("lab",keys[0])["phase"],"preempted")
+        with self.assertRaises(Problem):
+            self.s.get("spotbridge2",keys[0])
+        foreign = self.s.put("spotbridge2",keys[0],{**self.req,"purpose":"exit","template_id":"mvpn-exit-v1"})
+        self.s.delete("lab",self.key,True)
+        self.ticks()
+        self.assertEqual(self.s.get("lab",self.key,True)["phase"],"deleted")
+        self.assertEqual(self.s.get("spotbridge2",foreign["lease_id"])["phase"],"resource_ready")
+
+    def test_all_or_cleanup_rollback_and_atomic_membership(self):
+        keys,req = self.group("all_or_cleanup")
+        self.s.put("lab",keys[1],self.req)
+        with self.assertRaises(Problem):
+            self.s.put("lab",self.key,req,True)
+        self.assertEqual(len(self.s.list("lab")["items"]),1)
+        self.assertFalse(self.s.list("lab",True)["items"])
+        req["members"][1]["lease_id"] = uid()
+        self.s.put("lab",self.key,req,True)
+        self.p.fault(self.spec(keys[0]),"capacity")
+        self.ticks(25)
+        self.assertEqual(self.s.get("lab",self.key,True)["phase"],"deleted")
+        self.assertEqual(self.s.get("lab",keys[1])["phase"],"resource_ready")
+
+    def test_tombstone_and_changed_intent(self):
+        view = self.s.delete("lab",self.key)
+        self.assertEqual(self.put(),view)
+        clean = self.s.delete("lab",uid(),True)
+        validate("GroupStatus",clean)
+        self.key = uid()
+        self.put()
+        self.req["market"] = "standard"
+        with self.assertRaises(Problem) as cm:
+            self.put()
+        self.assertEqual(cm.exception.status,409)
+
+    def test_readiness_requires_tier_addresses_and_running(self):
+        self.put()
+        self.ticks()
+        spec = self.spec()
+        vm = self.p.get(spec,"instances")
+        for changed in ({"status":"PROVISIONING"}, {"networkInterfaces":[]},
+                        {"networkInterfaces":[{"stackType":"IPV4_IPV6","ipv6AccessConfigs":[{"networkTier":"PREMIUM"}]}]}):
+            with transaction(self.p.path) as db:
+                db.execute("UPDATE inventory SET body=? WHERE kind='instances'",(canonical({**vm,**changed}),))
+            self.w.tick()
+            self.phase("allocating")
+
+    def test_catalog_plans_budget_and_binding(self):
+        query = dict(purpose="test",strategy="lowest_cost",count=2,allowed_markets=["standard","spot"],
+                     network=self.req["network"],allowed_locations=[self.req["geo"]],template_id=self.req["template_id"],
+                     min_ram_mib=2048,architecture="x86_64",duration_hours=2,egress_gib=1)
+        view = self.s.plan("lab",query)
+        validate("PlanView",view)
+        self.assertTrue(view["complete"])
+        self.assertEqual(view["candidates"][0]["request"]["market"],"spot")
+        self.assertEqual(view["candidates"][0]["request"]["machine_type"],"e2-small")
+        req = view["candidates"][0]["request"]
+        with self.assertRaises(Problem):
+            self.s.put("lab",uid(),req)
+        keys,group = self.group("partial")
+        for m in group["members"]:
+            m["request"] = req
+        gid = uid()
+        self.s.put("lab",gid,group,True)
+        self.now += timedelta(hours=1)
+        self.s.put("lab",gid,group,True)
+        with self.assertRaisesRegex(Problem,"Plan expired"):
+            self.s.put("lab",uid(),{**group,"members":[{**m,"lease_id":uid()} for m in group["members"]]},True)
+        del query["egress_gib"]
+        incomplete = self.s.plan("lab",query)
+        self.assertFalse(incomplete["complete"])
+        self.assertNotIn("group_total",incomplete["candidates"][0])
+        self.cfg["projects"]["lab"]["max_hourly_usd"]="0.001"
+        with self.assertRaisesRegex(Problem,"Hourly"):
+            self.put()
+        self.assertFalse(self.s.options("spotbridge2",{"purpose":"test"})["options"])
+
+    def test_validation_and_policy(self):
+        for change in ({"startup_script":"bad"},{"network":{"tier":"PREMIUM","family":"ipv4"}},
+                       {"expires_at":"today"},{"geo":{"country":"US","region":"europe-west3"}},
+                       {"template_id":"mvpn-exit-v1"},{"bootstrap_ref":"echo hello"}):
+            with self.assertRaises(Problem):
+                self.s.put("lab",self.key,{**self.req,**change})
+
+    def test_concurrent_quota(self):
+        self.cfg["projects"]["lab"]["quota"]=2
+        def create(_):
+            try:
+                self.s.put("lab",uid(),self.req)
+                return True
+            except Problem as e:
+                self.assertEqual(e.body["code"],"quota-exceeded")
+                return False
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(sum(pool.map(create,range(12))),2)

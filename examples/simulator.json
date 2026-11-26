@@ -1,0 +1,31 @@
+{
+  "provider": "simulator",
+  "projects": {
+    "lab": {
+      "token_env": "LEASE_LAB_TOKEN", "project": "lease-lab-sim", "project_number": "100000000001",
+      "quota": 12, "max_hours": 168, "max_hourly_usd": "1.0",
+      "markets": ["spot", "standard"], "tiers": ["standard", "premium"],
+      "templates": ["ubuntu-ci-v1", "ubuntu-arm-v1"], "regions": ["europe-west3", "us-central1"]
+    },
+    "spotbridge2": {
+      "token_env": "LEASE_SPOTBRIDGE_TOKEN", "project": "lease-exit-sim", "project_number": "100000000002",
+      "quota": 4, "max_hours": 24, "max_hourly_usd": "0.2",
+      "markets": ["spot", "standard"], "tiers": ["standard", "premium"],
+      "templates": ["mvpn-exit-v1"], "regions": ["europe-west3"]
+    }
+  },
+  "regions": {
+    "europe-west3": {"country": "DE", "zones": ["europe-west3-a", "europe-west3-b"], "subnet": "lease-test"},
+    "us-central1": {"country": "US", "zones": ["us-central1-a"], "subnet": "lease-test"}
+  },
+  "templates": {
+    "ubuntu-ci-v1": {"purposes": ["test"], "arch": "x86_64", "image": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64"},
+    "ubuntu-arm-v1": {"purposes": ["test"], "arch": "aarch64", "image": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-arm64"},
+    "mvpn-exit-v1": {"purposes": ["exit", "relay"], "arch": "x86_64", "image": "projects/lease-exit-sim/global/images/receiver-lab-v1"}
+  },
+  "machines": {
+    "e2-micro": {"arch": "x86_64", "vcpu": 2, "ram_mib": 1024, "cpu_hour": "0.008", "ram_gib_hour": "0.002"},
+    "e2-small": {"arch": "x86_64", "vcpu": 2, "ram_mib": 2048, "cpu_hour": "0.012", "ram_gib_hour": "0.003"},
+    "t2a-standard-1": {"arch": "aarch64", "vcpu": 1, "ram_mib": 4096, "cpu_hour": "0.018", "ram_gib_hour": "0.002"}
+  }
+}

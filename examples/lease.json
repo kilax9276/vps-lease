@@ -1,0 +1,8 @@
+{
+  "purpose": "test",
+  "geo": {"country": "DE", "region": "europe-west3"},
+  "market": "spot",
+  "machine_type": "e2-micro",
+  "template_id": "ubuntu-ci-v1",
+  "network": {"family": "dual", "tier": "standard"}
+}

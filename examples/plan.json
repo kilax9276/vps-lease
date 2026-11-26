@@ -1,0 +1,8 @@
+{
+  "purpose": "test", "strategy": "lowest_cost", "count": 1,
+  "allowed_markets": ["spot", "standard"],
+  "allowed_locations": [{"country": "DE", "region": "europe-west3"}],
+  "template_id": "ubuntu-ci-v1", "network": {"family": "dual", "tier": "standard"},
+  "architecture": "x86_64", "min_vcpus": 2, "min_ram_mib": 1024,
+  "duration_hours": 2, "egress_gib": 1
+}
