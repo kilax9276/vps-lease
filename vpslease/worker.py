@@ -107,7 +107,14 @@ class Worker:
         return op["state"] in ("done", "error")
 
     def _inventory(self, db, row, spec, kind, expected=None):
-        item = self.provider.get(spec, kind)
+        try:
+            item = self.provider.get(spec, kind)
+        except ProviderError as exc:
+            if row["phase"] == "deleting" or not exc.body["retryable"]:
+                raise
+            raise ProviderError(
+                "observation-unavailable", f"Cannot read {kind} from provider ({exc.body['code']})"
+            ) from exc
         if item is not None:
             column = "vm_id" if kind == "instances" else "disk_id"
             actual = owned(spec, item, row[column] or expected)
@@ -138,18 +145,19 @@ class Worker:
         if insert["state"] == "error":
             raise ProviderError("insert-failed", "Insert operation ended with an error", False)
         vm = self._inventory(db, row, spec, "instances", insert["target_id"])
-        disk = self._inventory(db, row, spec, "disks")
         if vm is None or vm["status"] == "TERMINATED":
             lost = "preempted" if spec["market"] == "spot" else "failed"
+            message = "Provider reports VM absent" if vm is None else "Provider reports VM TERMINATED"
             change(
                 db,
                 row,
                 lost,
                 when,
-                error=dict(code="instance-lost", message="VM absent or terminated", retryable=False),
+                error=dict(code="instance-lost", message=message, retryable=False),
             )
             self.service.cascade(db, row, when)
             return
+        disk = self._inventory(db, row, spec, "disks")
         view = resource_view(spec, vm) if disk else None
         if view:
             change(db, row, "resource_ready", when, resource=view)

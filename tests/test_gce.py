@@ -22,6 +22,7 @@ class Transport:
         self.resources = {}
         self.operations = {}
         self.denied = False
+        self.read_failure = None
         self.lose_reply = True
         self.root = "projects/replace-lab-stand/zones/europe-west3-a/"
 
@@ -40,6 +41,8 @@ class Transport:
                 )
             if collection.startswith("operations/"):
                 return 200, self.operations[collection.split("/")[-1]]
+            if self.read_failure and collection.startswith(self.read_failure[0] + "/"):
+                return self.read_failure[1], {}
             return (200, self.resources[path]) if path in self.resources else (404, {})
         rid = query["requestId"]
         if method == "POST":
@@ -121,7 +124,37 @@ class GoogleTests(unittest.TestCase):
             result = svc.get("lab", key)
             validate("LeaseStatus", result)
             self.assertEqual(result["resource"]["instance_id"], "100")
+
+            transport.read_failure = ("instances", 503)
+            worker.tick()
+            paused = svc.get("lab", key)
+            validate("LeaseStatus", paused)
+            self.assertEqual(paused["phase"], "allocating")
+            self.assertEqual(paused["error"]["code"], "observation-unavailable")
+            self.assertIn("google-503", paused["error"]["message"])
+            self.assertTrue(paused["error"]["retryable"])
+            self.assertNotIn("resource", paused)
+            self.assertEqual({op["operationType"] for op in transport.operations.values()}, {"insert"})
+
+            transport.read_failure = None
+            worker.tick()
+            recovered = svc.get("lab", key)
+            self.assertEqual(recovered["phase"], "resource_ready")
+            self.assertEqual(recovered["resource"], result["resource"])
+            self.assertGreater(recovered["revision"], paused["revision"])
+            self.assertNotIn("error", recovered)
+
+            vm_path = next(k for k in transport.resources if "/instances/" in k)
+            transport.resources[vm_path]["status"] = "TERMINATED"
+            transport.read_failure = ("disks", 403)
+            worker.tick()
+            lost = svc.get("lab", key)
+            self.assertEqual(lost["phase"], "preempted")
+            self.assertEqual(lost["error"]["message"], "Provider reports VM TERMINATED")
+            self.assertTrue(lost["cleanup_pending"])
+
             svc.delete("lab", key)
+            transport.read_failure = None
             transport.denied = True
             for _ in range(4):
                 worker.tick()
