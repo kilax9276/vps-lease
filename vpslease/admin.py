@@ -6,7 +6,9 @@ import ipaddress
 import json
 import os
 import sqlite3
+from collections import Counter
 from contextlib import closing
+from decimal import Decimal
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,11 +57,21 @@ def lease_view(db, row):
 
 
 def group_view(db, row):
-    counts = dict(db.execute(
-        "SELECT phase, COUNT(*) FROM leases WHERE owner=? AND gid=? GROUP BY phase", (row["owner"], row["id"]),
-    ).fetchall())
-    return dict(id=row["id"], project=row["owner"], mode=row["mode"], updated_at=row["updated"],
-                phase=group_phase(set(counts), row["removing"]), members_by_phase=counts)
+    members = db.execute(
+        "SELECT phase,json_extract(spec,'$.estimate.period') AS period FROM leases WHERE owner=? AND gid=?",
+        (row["owner"], row["id"]),
+    ).fetchall()
+    counts = Counter(member["phase"] for member in members)
+    view = dict(id=row["id"], project=row["owner"], mode=row["mode"], updated_at=row["updated"],
+                phase=group_phase(set(counts), row["removing"]), members_by_phase=dict(counts))
+    if members and all(member["period"] for member in members):
+        periods = [json.loads(member["period"]) for member in members]
+        totals = [period["total_usd"] for period in periods]
+        total = sum(Decimal(amount) for amount in totals) if None not in totals else None
+        view["period"] = dict(
+            duration_hours=periods[0]["duration_hours"], total_usd=format(total, "f") if total is not None else None,
+        )
+    return view
 
 
 def overview(config_path, state_path, project=None, lease_page=1, group_page=1):

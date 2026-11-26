@@ -68,4 +68,8 @@ CREATE TABLE IF NOT EXISTS plans (
     owner TEXT NOT NULL, id TEXT NOT NULL, count INTEGER NOT NULL, expires TEXT NOT NULL,
     selections TEXT NOT NULL, PRIMARY KEY(owner,id)
 );
+CREATE TABLE IF NOT EXISTS plan_usage (
+    owner TEXT NOT NULL, id TEXT NOT NULL, usage TEXT NOT NULL, PRIMARY KEY(owner,id),
+    FOREIGN KEY(owner,id) REFERENCES plans(owner,id) ON DELETE CASCADE
+);
 """

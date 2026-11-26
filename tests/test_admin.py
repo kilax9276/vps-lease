@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+from decimal import Decimal
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -35,7 +36,11 @@ class AdminTests(unittest.TestCase):
         self.service = Service(root / "leases.sqlite", cfg, Simulator(root / "simulator.sqlite"))
         self.group = str(uuid4())
         self.lease = str(uuid4())
-        order = json.loads(Path("examples/lease.json").read_text())
+        plan_request = json.loads(Path("examples/plan.json").read_text())
+        plan_request.update(duration_hours=3.5, egress_gib=2)
+        plan = self.service.plan("lab", plan_request)
+        self.candidate = plan["candidates"][0]
+        order = self.candidate["request"].copy()
         order["comment"] = "Проверка <receiver> для сборки 42"
         self.service.put("lab", self.group, {
             "mode": "all_or_cleanup", "members": [{"lease_id": self.lease, "request": order}],
@@ -102,12 +107,29 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(lease["estimate"]["image_transfer"]["amount"], "0.100")
         self.assertEqual([row["item"] for row in lease["estimate"]["hourly"]],
                          ["compute", "compute", "disk", "ipv4", "ipv6"])
-        self.assertEqual(snapshot["group_page"]["items"][0]["members_by_phase"], {"deleting": 1})
+        period = lease["estimate"]["period"]
+        self.assertEqual(period["duration_hours"], 3.5)
+        self.assertEqual(period["egress_gib"], 2)
+        self.assertEqual(period["charges"][-1]["amount"], "0.16")
+        self.assertEqual(period["total_usd"], self.candidate["per_node_total"])
+        group = snapshot["group_page"]["items"][0]
+        self.assertEqual(group["members_by_phase"], {"deleting": 1})
+        self.assertEqual(group["period"], {"duration_hours": 3.5, "total_usd": self.candidate["group_total"]})
         self.assertTrue(all(item["project"] == "lab" for item in snapshot["options"]))
         for secret in (b"PRIVATE_PROVIDER_ERROR", b"SYNTHETIC_STARTUP_DATA", b"SYNTHETIC_API_CREDENTIAL", b"admin-proxy-fixture"):
             self.assertNotIn(secret, data)
         self.assertEqual(json.loads(self.request(PREFIX + "api/overview?leases=2")[2])["lease_page"]["items"], [])
         self.assertEqual(json.loads(self.request(PREFIX + "api/overview?project=spotbridge2")[2])["totals"]["leases"], 0)
+
+        with transaction(self.service.path) as db:
+            db.execute("DELETE FROM plans")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM plan_usage").fetchone()[0], 0)
+        for _ in range(9):
+            Worker(self.service).tick()
+        history = json.loads(self.request(PREFIX + "api/overview?project=lab")[2])
+        self.assertEqual(history["lease_page"]["items"][0]["phase"], "deleted")
+        self.assertEqual(history["lease_page"]["items"][0]["estimate"]["period"], period)
+        self.assertEqual(history["group_page"]["items"][0]["period"], group["period"])
 
     def test_retired_project_history_and_existing_lease_without_cost_snapshot(self):
         config = json.loads(self.config_path.read_text())
@@ -122,6 +144,34 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(snapshot["projects"], [])
         self.assertEqual(snapshot["totals"]["reserved"], 1)
         self.assertEqual(snapshot["lease_page"]["items"][0]["estimate"], {})
+        self.assertNotIn("period", snapshot["group_page"]["items"][0])
+
+    def test_mixed_group_cost_sums_chosen_members_and_preserves_unknown_traffic(self):
+        request = json.loads(Path("examples/plan.json").read_text())
+        request.update(count=2, egress_gib=0)
+        for known in (True, False):
+            with self.subTest(known_egress=known):
+                if not known:
+                    del request["egress_gib"]
+                plan = self.service.plan("lab", request)
+                chosen = [next(c for c in plan["candidates"] if c["request"]["market"] == market)
+                          for market in ("spot", "standard")]
+                group_id = str(uuid4())
+                self.service.put("lab", group_id, {
+                    "mode": "partial", "members": [
+                        {"lease_id": str(uuid4()), "request": candidate["request"]} for candidate in chosen
+                    ],
+                }, True)
+                status, _, data = self.request(PREFIX + "api/overview?project=lab")
+                self.assertEqual(status, 200)
+                groups = json.loads(data)["group_page"]["items"]
+                group = next(group for group in groups if group["id"] == group_id)
+                self.assertEqual(group["period"]["duration_hours"], request["duration_hours"])
+                total = group["period"]["total_usd"]
+                if known:
+                    self.assertEqual(Decimal(total), sum(Decimal(c["per_node_total"]) for c in chosen))
+                else:
+                    self.assertIsNone(total)
 
     def test_private_bindings(self):
         for address in ("127.0.0.1", "10.215.62.2", "192.168.1.1", "172.31.1.1"):

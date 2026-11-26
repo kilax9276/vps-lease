@@ -318,6 +318,22 @@ class Lifecycle(unittest.TestCase):
         incomplete = self.s.plan("lab", query)
         self.assertFalse(incomplete["complete"])
         self.assertNotIn("group_total", incomplete["candidates"][0])
+        for m in group["members"]:
+            m.update(lease_id=uid(), request=incomplete["candidates"][0]["request"])
+        self.s.put("lab", uid(), group, True)
+        for m in group["members"]:
+            period = self.spec(m["lease_id"])["estimate"]["period"]
+            self.assertIsNone(period["egress_gib"])
+            self.assertIsNone(period["total_usd"])
+        with transaction(self.s.path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM plan_usage WHERE id=?", (view["plan_id"],)).fetchone())
+            # A plan created by the previous server version has no usage row.
+            db.execute("DELETE FROM plan_usage WHERE id=?", (incomplete["plan_id"],))
+        for m in group["members"]:
+            m.update(lease_id=uid(), request=incomplete["candidates"][0]["request"])
+        self.s.put("lab", uid(), group, True)
+        for m in group["members"]:
+            self.assertNotIn("period", self.spec(m["lease_id"])["estimate"])
         self.cfg["projects"]["lab"]["max_hourly_usd"] = "0.001"
         with self.assertRaisesRegex(Problem, "Hourly"):
             self.put()
@@ -407,7 +423,26 @@ class Lifecycle(unittest.TestCase):
 
         self.cfg["projects"]["lab"]["max_hourly_usd"] = "0.02"
         self.s.put("lab", self.key, self.req)
+        self.cfg["projects"]["lab"]["max_hourly_usd"] = "1"
+
+        keys, group = self.group("partial")
+        for member in group["members"]:
+            member["request"] = candidate["request"]
+        template["image_transfer"]["usd_per_gib"] = "0.4"
+        self.s.put("lab", uid(), group, True)
+        for key in keys:
+            snapshot = self.spec(key)["estimate"]
+            self.assertEqual(snapshot["image_transfer"]["amount"], "0.20")
+            self.assertEqual(Decimal(snapshot["period"]["total_usd"]), Decimal(candidate["per_node_total"]) + Decimal("0.10"))
+
         template["image_transfer"]["observed_at"] = "2020-01-01T00:00:00Z"
         result = self.s.plan("lab", plan)
         self.assertFalse(result["complete"])
         self.assertIn("source rate stale", result["candidates"][0]["reasons"][-1])
+        for member in group["members"]:
+            member.update(lease_id=uid(), request=result["candidates"][0]["request"])
+        self.s.put("lab", uid(), group, True)
+        for member in group["members"]:
+            snapshot = self.spec(member["lease_id"])["estimate"]
+            self.assertNotIn("amount", snapshot["image_transfer"])
+            self.assertIsNone(snapshot["period"]["total_usd"])

@@ -95,12 +95,14 @@ class Service:
         pricing = prices.with_tariffs(self.config, self.tariffs_file)
         result = catalog.plan(pricing, self.config["projects"][owner], request, now)
         selected = [c["request"] for c in result["candidates"]]
+        usage = dict(duration_hours=request.get("duration_hours", 1), egress_gib=request.get("egress_gib"))
         with transaction(self.path) as db:
             db.execute("DELETE FROM plans WHERE expires<=?", (stamp(now),))
             db.execute(
                 "INSERT INTO plans VALUES(?,?,?,?,?)",
                 (owner, result["plan_id"], request["count"], result["valid_until"], canonical(selected)),
             )
+            db.execute("INSERT INTO plan_usage VALUES(?,?,?)", (owner, result["plan_id"], canonical(usage)))
         return result
 
     def put(self, owner, obj_id, body, group=False):
@@ -140,8 +142,12 @@ class Service:
                     raise Problem(409, "member-reserved", "Member ID is already reserved")
                 req = member["request"]
                 pid = req.get("plan_id")
+                usage = None
                 if pid:
-                    plan = db.execute("SELECT * FROM plans WHERE owner=? AND id=?", (owner, pid)).fetchone()
+                    plan = db.execute(
+                        "SELECT plans.*, usage FROM plans LEFT JOIN plan_usage USING(owner,id) "
+                        "WHERE plans.owner=? AND plans.id=?", (owner, pid),
+                    ).fetchone()
                     selection = {k: v for k, v in req.items() if k not in ("expires_at", "bootstrap_ref", "comment")}
                     if (
                         not plan
@@ -153,6 +159,8 @@ class Service:
                         raise Problem(
                             409, "plan-mismatch", "Plan expired or differs from this project or selection"
                         )
+                    if plan["usage"]:
+                        usage = json.loads(plan["usage"])
                 option = catalog.exact(self.config, policy, req)
                 charges = catalog.estimates(pricing, option, 1, None, now)
                 fixed = [charge for charge in charges if charge["item"] != "traffic"]
@@ -162,7 +170,14 @@ class Service:
                 if hourly + rate > Decimal(policy["max_hourly_usd"]):
                     raise Problem(409, "budget", "Hourly resource estimate exceeds policy")
                 hourly += rate
-                estimate = dict(hourly=fixed, image_transfer=prices.image_transfer(self.config, option, now))
+                transfer = prices.image_transfer(pricing, option, now)
+                estimate = dict(hourly=fixed, image_transfer=transfer)
+                if usage is not None:
+                    charges = catalog.estimates(pricing, option, usage["duration_hours"], usage["egress_gib"], now)
+                    amount = catalog.total([*charges, transfer])
+                    estimate["period"] = dict(
+                        usage, charges=charges, total_usd=format(amount, "f") if amount is not None else None,
+                    )
                 self._reserve(db, owner, key, obj_id if group else None, req, option, rate, estimate, policy, now)
             return self._view(db, self._row(db, owner, obj_id, group), group)
 

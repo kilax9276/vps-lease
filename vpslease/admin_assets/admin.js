@@ -16,6 +16,8 @@ const dateFormat = new Intl.DateTimeFormat("ru-RU", {
 const numberFormat = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 6});
 const date = value => value ? `${dateFormat.format(new Date(value))} UTC` : "—";
 const usd = value => value === null || value === undefined ? "Нет оценки" : `$${numberFormat.format(Number(value))}`;
+const periodTotal = period => period.total_usd === null ? "Неполная оценка" : usd(period.total_usd);
+const hours = value => `${numberFormat.format(value)} ч`;
 let pages = {leases: 1, groups: 1};
 let activeRequest;
 
@@ -84,6 +86,7 @@ function leaseRow(lease) {
     detail(list, "Оценка при создании", lease.hourly_usd !== null ? `${usd(lease.hourly_usd)}/ч` : null);
     chargeDetails(list, lease.estimate?.hourly || []);
     transferDetail(list, lease.estimate?.image_transfer);
+    periodDetails(list, lease.estimate?.period);
     for (const op of lease.operations) {
       detail(list, actions[op.action] || op.action,
         [operationState[op.state] || op.state, op.operation || `requestId ${op.request_id}`].join(" · "));
@@ -93,8 +96,10 @@ function leaseRow(lease) {
   const issue = [lease.cleanup_pending ? "Очистка ожидается" : null, lease.error_code].filter(Boolean).join(" · ");
   const location = lease.resource.zone || lease.location.zone || lease.location.region || "—";
   const shape = [lease.machine_type, lease.market].filter(Boolean).join(" · ");
+  const period = lease.estimate?.period;
   return row(item, phaseCell(lease.phase, issue), cell(location, lease.location.country, "mono"),
     cell(lease.comment || lease.template_id || "—", lease.comment ? [lease.template_id, shape].filter(Boolean).join(" · ") : shape, "lease-profile"),
+    period ? cell(periodTotal(period), hours(period.duration_hours), "amount") : cell("—"),
     cell(lease.expires_at ? date(lease.expires_at) : (lease.purpose ? "Без таймера" : "—"), null, "nowrap"),
     cell(date(lease.updated_at), null, "nowrap"));
 }
@@ -103,8 +108,11 @@ function groupRow(group) {
   const counts = Object.entries(group.members_by_phase);
   const participants = counts.reduce((sum, [, count]) => sum + count, 0);
   const breakdown = counts.map(([phase, count]) => `${statusText[phase] || phase} ${count}`).join(" · ");
+  const period = group.period;
   return row(cell(group.id, group.project, "mono"), phaseCell(group.phase, null),
-    cell(group.mode || "—", null, "mono"), cell(participants, breakdown), cell(date(group.updated_at), null, "nowrap"));
+    cell(group.mode || "—", null, "mono"), cell(participants, breakdown),
+    period ? cell(periodTotal(period), hours(period.duration_hours), "amount") : cell("—"),
+    cell(date(group.updated_at), null, "nowrap"));
 }
 
 function projectRow(policy, provider) {
@@ -132,6 +140,13 @@ function transferDetail(list, charge) {
   if (!charge) return;
   detail(list, "Передача образа или архива за VM",
     [usd(charge.amount), charge.basis, charge.source, date(charge.observed_at)].filter(Boolean).join(" · "));
+}
+
+function periodDetails(list, period) {
+  if (!period) return;
+  const traffic = period.charges.find(charge => charge.item === "traffic");
+  const volume = period.egress_gib === null ? "Объём неизвестен" : `${numberFormat.format(period.egress_gib)} GiB`;
+  detail(list, "Исходящий трафик по плану", [volume, usd(traffic.amount), traffic.source, date(traffic.observed_at)].join(" · "));
 }
 
 function optionRow(option) {
@@ -182,8 +197,8 @@ function render(data) {
   byId("groups-count").textContent = data.group_page.total;
   byId("catalog-count").textContent = `${data.options.length} вариантов`;
   byId("catalog-note").textContent = "Варианты текущей политики. Оценка в час включает VM, диск и адреса. Передача образа при запуске и исходящий трафик показаны отдельно.";
-  table("lease-rows", data.lease_page.items, 6, "На этой странице пока нет аренд.", leaseRow);
-  table("group-rows", data.group_page.items, 5, "На этой странице пока нет групп.", groupRow);
+  table("lease-rows", data.lease_page.items, 7, "На этой странице пока нет аренд.", leaseRow);
+  table("group-rows", data.group_page.items, 6, "На этой странице пока нет групп.", groupRow);
   table("project-rows", data.projects, 5, "Проекты не заданы.", p => projectRow(p, provider));
   table("catalog-rows", data.options, 5, "Для проекта нет разрешённых вариантов.", optionRow);
   paginate("leases", "lease-pagination", data.lease_page);
