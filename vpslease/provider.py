@@ -1,4 +1,5 @@
 """The worker only addresses immutable project/zone/name references from the ledger."""
+
 import ipaddress
 
 from .common import Problem
@@ -15,10 +16,16 @@ def labels(spec):
 
 def owned(spec, item, recorded_id):
     numeric_id = str(item.get("id", ""))
-    if (not numeric_id.isdigit() or (recorded_id and numeric_id != recorded_id)
-            or item.get("name") != spec["name"] or item.get("zone", "").split("/")[-1] != spec["zone"]
-            or not labels(spec).items() <= item.get("labels", {}).items()):
-        raise ProviderError("ownership-mismatch", "Recorded resource identity differs from provider inventory")
+    if (
+        not numeric_id.isdigit()
+        or (recorded_id and numeric_id != recorded_id)
+        or item.get("name") != spec["name"]
+        or item.get("zone", "").split("/")[-1] != spec["zone"]
+        or not labels(spec).items() <= item.get("labels", {}).items()
+    ):
+        raise ProviderError(
+            "ownership-mismatch", "Recorded resource identity differs from provider inventory"
+        )
     return numeric_id
 
 
@@ -33,8 +40,10 @@ def resource_view(spec, vm):
     if nic.get("stackType", "IPV4_ONLY") != stack(family):
         return None
     addresses = {}
-    for f, config, address, version in (("ipv4", "accessConfigs", "natIP", 4),
-                                         ("ipv6", "ipv6AccessConfigs", "externalIpv6", 6)):
+    for f, config, address, version in (
+        ("ipv4", "accessConfigs", "natIP", 4),
+        ("ipv6", "ipv6AccessConfigs", "externalIpv6", 6),
+    ):
         entries = nic.get(config, [])
         if family not in ("dual", f):
             if entries:
@@ -49,8 +58,14 @@ def resource_view(spec, vm):
         if addr.version != version or addr.is_unspecified or addr.is_loopback or addr.is_multicast:
             return None
         addresses[f] = str(addr)
-    return dict(provider="gce", project_number=spec["project_number"], zone=spec["zone"],
-                region=spec["region"], instance_id=str(vm["id"]), addresses=addresses)
+    return dict(
+        provider="gce",
+        project_number=spec["project_number"],
+        zone=spec["zone"],
+        region=spec["region"],
+        instance_id=str(vm["id"]),
+        addresses=addresses,
+    )
 
 
 def stack(family):

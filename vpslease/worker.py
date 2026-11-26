@@ -1,9 +1,13 @@
 import json
 import logging
+import uuid
 
 from .common import instant, stamp
 from .db import transaction
 from .provider import owned, ProviderError, resource_view
+
+# Compute Engine guarantees visibility of completed operations for at least an hour.
+OPERATION_RETENTION_SECONDS = 3600
 
 
 class Worker:
@@ -47,25 +51,59 @@ class Worker:
             stop.wait(interval)
 
     def _operation(self, db, row, action):
-        return db.execute("SELECT * FROM operations WHERE owner=? AND lease=? AND action=?",
-                          (row["owner"], row["id"], action)).fetchone()
+        return db.execute(
+            "SELECT * FROM operations WHERE owner=? AND lease=? AND action=?",
+            (row["owner"], row["id"], action),
+        ).fetchone()
 
     def _advance(self, db, spec, op):
         # Commit a sending marker one pass BEFORE crossing the provider boundary.
         rid = op["request_id"]
         if op["state"] == "planned":
+            db.execute("INSERT OR REPLACE INTO dispatches VALUES(?,?)", (rid, stamp(self.service.now())))
             db.execute("UPDATE operations SET state='sending' WHERE request_id=?", (rid,))
         elif op["state"] == "sending":
-            name = self.provider.submit(spec, op["action"], rid)
+            name = self.provider.find_operation(spec, op["action"], rid)
+            if name is None:
+                if op["action"] == "insert":
+                    vm = self.provider.get(spec, "instances")
+                    if vm:
+                        actual = owned(spec, vm, None)
+                        db.execute(
+                            "UPDATE operations SET state='done',target_id=? WHERE request_id=?", (actual, rid)
+                        )
+                        return False
+                if self.service.config["provider"] == "gce" and op["action"] == "insert":
+                    first = db.execute("SELECT started FROM dispatches WHERE request_id=?", (rid,)).fetchone()
+                    if (
+                        not first
+                        or (self.service.now() - instant(first["started"])).total_seconds()
+                        >= OPERATION_RETENTION_SECONDS
+                    ):
+                        raise ProviderError(
+                            "uncertain-dispatch", "Old unconfirmed dispatch needs provider reconciliation"
+                        )
+                try:
+                    name = self.provider.submit(spec, op["action"], rid)
+                except ProviderError as exc:
+                    if op["action"] != "insert" and exc.body["code"] in ("google-401", "google-403"):
+                        db.execute("UPDATE operations SET state='planned' WHERE request_id=?", (rid,))
+                    elif not exc.body["retryable"]:
+                        db.execute("UPDATE operations SET state='error' WHERE request_id=?", (rid,))
+                    raise
             db.execute("UPDATE operations SET state='pending',operation=? WHERE request_id=?", (name, rid))
         elif op["state"] == "pending":
-            result = self.provider.poll(spec, op["operation"], rid)
+            result = self.provider.poll(spec, op["operation"], rid, op["action"])
             if result["done"]:
                 state = "error" if result["error"] else "done"
-                db.execute("UPDATE operations SET state=?,target_id=? WHERE request_id=?",
-                           (state, result.get("target_id"), rid))
+                db.execute(
+                    "UPDATE operations SET state=?,target_id=? WHERE request_id=?",
+                    (state, result.get("target_id"), rid),
+                )
                 if result["error"]:
-                    raise ProviderError("operation-failed", "Provider operation failed: " + result["error"], False)
+                    raise ProviderError(
+                        "operation-failed", "Provider operation failed: " + result["error"], False
+                    )
         return op["state"] in ("done", "error")
 
     def _inventory(self, db, row, spec, kind, expected=None):
@@ -74,7 +112,9 @@ class Worker:
             column = "vm_id" if kind == "instances" else "disk_id"
             actual = owned(spec, item, row[column] or expected)
             if not row[column]:
-                db.execute(f"UPDATE leases SET {column}=? WHERE owner=? AND id=?", (actual, row["owner"], row["id"]))
+                db.execute(
+                    f"UPDATE leases SET {column}=? WHERE owner=? AND id=?", (actual, row["owner"], row["id"])
+                )
         return item
 
     def _step(self, db, row, spec, when):
@@ -93,18 +133,7 @@ class Worker:
         if not self._advance(db, spec, insert):
             return
         if phase == "deleting":
-            for kind, action in (("instances", "delete-vm"), ("disks", "delete-disk")):
-                op = self._operation(db, row, action)
-                if op["state"] == "pending":
-                    self._advance(db, spec, op)
-                    return
-                item = self._inventory(db, row, spec, kind, insert["target_id"] if kind == "instances" else None)
-                if item is not None:
-                    if op["state"] in ("done", "error"):
-                        raise ProviderError("cleanup-unconfirmed", "Provider still reports the recorded resource")
-                    self._advance(db, spec, op)
-                    return
-            change(db, row, "deleted", when)
+            self._release(db, row, spec, insert, when)
             return
         if insert["state"] == "error":
             raise ProviderError("insert-failed", "Insert operation ended with an error", False)
@@ -112,11 +141,80 @@ class Worker:
         disk = self._inventory(db, row, spec, "disks")
         if vm is None or vm["status"] == "TERMINATED":
             lost = "preempted" if spec["market"] == "spot" else "failed"
-            change(db, row, lost, when, error=dict(code="instance-lost", message="VM absent or terminated", retryable=False))
+            change(
+                db,
+                row,
+                lost,
+                when,
+                error=dict(code="instance-lost", message="VM absent or terminated", retryable=False),
+            )
             self.service.cascade(db, row, when)
             return
         view = resource_view(spec, vm) if disk else None
         if view:
             change(db, row, "resource_ready", when, resource=view)
         else:
-            change(db, row, "allocating", when, error=dict(code="not-ready", message="Waiting for running VM, disk and requested external network", retryable=True))
+            change(
+                db,
+                row,
+                "allocating",
+                when,
+                error=dict(
+                    code="not-ready",
+                    message="Waiting for running VM, disk and requested external network",
+                    retryable=True,
+                ),
+            )
+
+    def _release(self, db, row, spec, insert, when):
+        for kind, action in (("instances", "delete-vm"), ("disks", "delete-disk")):
+            op = self._operation(db, row, action)
+            if op["state"] == "sending":
+                recovered = self.provider.find_operation(spec, action, op["request_id"])
+                if recovered:
+                    db.execute(
+                        "UPDATE operations SET state='pending',operation=? WHERE request_id=?",
+                        (recovered, op["request_id"]),
+                    )
+                    return
+            if op["state"] == "pending":
+                self._advance(db, spec, op)
+                return
+            item = self._inventory(db, row, spec, kind, insert["target_id"] if kind == "instances" else None)
+            if item is not None:
+                if kind == "instances":
+                    self._check_attachments(spec, item)
+                if op["state"] == "error":
+                    db.execute(
+                        "INSERT INTO previous_attempts VALUES(?,?,?,?,?,?,?)",
+                        (
+                            op["request_id"],
+                            row["owner"],
+                            row["id"],
+                            action,
+                            op["operation"],
+                            op["target_id"],
+                            "error",
+                        ),
+                    )
+                    db.execute(
+                        """UPDATE operations SET request_id=?,state='planned',operation=NULL,target_id=NULL
+                                  WHERE request_id=?""",
+                        (str(uuid.uuid4()), op["request_id"]),
+                    )
+                    return
+                if op["state"] == "done":
+                    raise ProviderError("cleanup-unconfirmed", "Provider still reports the recorded resource")
+                self._advance(db, spec, op)
+                return
+        self.service.change(db, row, "deleted", when)
+
+    @staticmethod
+    def _check_attachments(spec, vm):
+        disk = f"projects/{spec['project']}/zones/{spec['zone']}/disks/{spec['name']}"
+        for attached in vm.get("disks", []):
+            source = attached.get("source", "").split("/compute/v1/")[-1]
+            if source != disk or attached.get("autoDelete"):
+                raise ProviderError(
+                    "unexpected-disk", "VM disk attachments differ from the recorded boot disk"
+                )

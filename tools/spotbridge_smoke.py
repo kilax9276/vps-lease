@@ -1,0 +1,136 @@
+"""Run both HTTP servers on loopback with private temporary state and randomized credentials."""
+
+import argparse
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from contextlib import ExitStack
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+
+def port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def request(origin, path, token, method="GET", body=None):
+    req = Request(
+        origin + path,
+        data=json.dumps(body).encode() if body else None,
+        method=method,
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+    )
+    with urlopen(req, timeout=2) as response:
+        return json.load(response)
+
+
+def wait(read, predicate, processes):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if any(p.poll() is not None for p in processes):
+            raise RuntimeError("A stand server exited")
+        try:
+            view = read()
+            if predicate(view):
+                return view
+            if view.get("phase") == "failed":
+                raise RuntimeError(view.get("error"))
+        except URLError:
+            pass
+        time.sleep(0.1)
+    raise TimeoutError("Stand did not reach the expected phase")
+
+
+def run(peer):
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        temp = Path(tmp)
+        lease_port, exit_port = port(), port()
+        while exit_port == lease_port:
+            exit_port = port()
+        lease_url = f"http://127.0.0.1:{lease_port}"
+        exit_url = f"http://127.0.0.1:{exit_port}"
+        lab, sb, mvpn = [secrets.token_urlsafe() for _ in range(3)]
+        env = dict(
+            os.environ,
+            PYTHONDONTWRITEBYTECODE="1",
+            LEASE_LAB_TOKEN=lab,
+            LEASE_SPOTBRIDGE_TOKEN=sb,
+            STAND_MVPN_TOKEN=mvpn,
+        )
+        geo = temp / "geo.json"
+        geo.write_text(json.dumps(dict(source="loopback", networks={})))
+        config = dict(
+            state=str(temp / "exit-state"),
+            listen="127.0.0.1",
+            port=exit_port,
+            geo_db=str(geo),
+            audience="urn:lease:test",
+            worker_accounts=["sim@example.invalid"],
+            lease=dict(origin=lease_url, token_env="LEASE_SPOTBRIDGE_TOKEN"),
+            ingresses={"45": dict(token_env="STAND_MVPN_TOKEN", quota=2, addresses=["192.0.2.2"])},
+        )
+        cfg = temp / "sb2.json"
+        cfg.write_text(json.dumps(config))
+        root = Path(__file__).resolve().parents[1]
+        processes = []
+        for directory, args in [
+            (
+                root,
+                [
+                    "vpslease.server",
+                    "--config",
+                    "examples/simulator.json",
+                    "--state",
+                    str(temp / "lease-state"),
+                    "--port",
+                    str(lease_port),
+                ],
+            ),
+            (peer, ["spotbridge2.server", "--config", str(cfg)]),
+        ]:
+            proc = stack.enter_context(
+                subprocess.Popen([sys.executable, "-B", "-m", *args], cwd=directory, env=env)
+            )
+            stack.callback(proc.terminate)
+            processes.append(proc)
+        wait(lambda: request(exit_url, "/v1/exit-catalog", mvpn), lambda v: bool(v["options"]), processes)
+        for market in ("spot", "standard"):
+            payload = dict(
+                ingress_id="45",
+                route_ref="lease-smoke-" + market,
+                geo=dict(country="DE", region="europe-west3"),
+                market=market,
+                receiver_profile="mvpn-exit-v1",
+                machine_type="e2-micro",
+                network=dict(tier="standard", family="dual"),
+            )
+            path = "/v1/exits/" + str(uuid.uuid4())
+            request(exit_url, path, mvpn, "PUT", payload)
+
+            def get():
+                return request(exit_url, path, mvpn)
+
+            view = wait(get, lambda v: v["phase"] == "bootstrapping", processes)
+            lease_path = "/v1/leases/" + view["lease_id"]
+            lease = request(lease_url, lease_path, sb)
+            assert lease["phase"] == "resource_ready" and "bootstrap_ref" not in lease["request"]
+            request(exit_url, path, mvpn, "DELETE")
+            wait(get, lambda v: v["phase"] == "deleted" and not v["cleanup_pending"], processes)
+            lease = request(lease_url, lease_path, sb)
+            assert lease["phase"] == "deleted" and not lease["cleanup_pending"]
+            print(f"{market}: exit bootstrapping, lease resource_ready, both deleted")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--peer", type=Path, default=Path("/var/www/spotbridge2"))
+    run(parser.parse_args().peer.resolve())

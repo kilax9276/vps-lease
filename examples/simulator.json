@@ -21,7 +21,7 @@
   "templates": {
     "ubuntu-ci-v1": {"purposes": ["test"], "arch": "x86_64", "image": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64"},
     "ubuntu-arm-v1": {"purposes": ["test"], "arch": "aarch64", "image": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-arm64"},
-    "mvpn-exit-v1": {"purposes": ["exit", "relay"], "arch": "x86_64", "image": "projects/lease-exit-sim/global/images/receiver-lab-v1"}
+    "mvpn-exit-v1": {"bootstrap_prefix": "sb2-v1:", "bootstrap_metadata": "spotbridge-bootstrap-ref", "purposes": ["exit", "relay"], "arch": "x86_64", "image": "projects/lease-exit-sim/global/images/receiver-lab-v1"}
   },
   "machines": {
     "e2-micro": {"arch": "x86_64", "vcpu": 2, "ram_mib": 1024, "cpu_hour": "0.008", "ram_gib_hour": "0.002"},

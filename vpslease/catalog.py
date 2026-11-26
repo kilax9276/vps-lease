@@ -4,6 +4,7 @@ from itertools import product
 from uuid import uuid4
 
 from .common import Problem, stamp
+from . import prices
 
 
 def options(cfg, policy, filters=None):
@@ -13,22 +14,37 @@ def options(cfg, policy, filters=None):
         location, image, size = cfg["regions"][region], cfg["templates"][template], cfg["machines"][machine]
         if image["arch"] != size["arch"]:
             continue
-        attrs = dict(country=location["country"], region=region, architecture=size["arch"],
-                     template_id=template, machine_type=machine, image=image["image"])
+        attrs = dict(
+            country=location["country"],
+            region=region,
+            architecture=size["arch"],
+            template_id=template,
+            machine_type=machine,
+            image=image["image"],
+        )
         if any(k in filters and filters[k] != v for k, v in attrs.items()):
             continue
         if filters.get("purpose", image["purposes"][0]) not in image["purposes"]:
             continue
         if size["vcpu"] < filters.get("min_vcpus", 0) or size["ram_mib"] < filters.get("min_ram_mib", 0):
             continue
-        for zone, market, family, tier in product(location["zones"], policy["markets"],
-                                                   ("ipv4", "ipv6", "dual"), policy["tiers"]):
+        for zone, market, family, tier in product(
+            location["zones"], policy["markets"], ("ipv4", "ipv6", "dual"), policy["tiers"]
+        ):
             combo = dict(zone=zone, market=market, family=family, tier=tier)
             if any(k in filters and filters[k] != v for k, v in combo.items()):
                 continue
-            result.append(dict(geo=dict(country=location["country"], region=region, zone=zone),
-                               market=market, machine_type=machine, template_id=template,
-                               network=dict(family=family, tier=tier), capacity="unknown"))
+            option = dict(
+                geo=dict(country=location["country"], region=region, zone=zone),
+                market=market,
+                machine_type=machine,
+                template_id=template,
+                network=dict(family=family, tier=tier),
+                capacity="unknown",
+            )
+            if cfg["provider"] == "gce" and option not in cfg["verified_options"]:
+                continue
+            result.append(option)
     return result
 
 
@@ -40,6 +56,8 @@ def exact(cfg, policy, req):
 
 
 def estimates(cfg, option, hours, traffic, now):
+    if cfg["provider"] == "gce":
+        return prices.breakdown(cfg, option, hours, traffic, now)
     size = cfg["machines"][option["machine_type"]]
     hours = Decimal(str(hours))
     factor = Decimal("0.3") if option["market"] == "spot" else Decimal(1)
@@ -47,15 +65,20 @@ def estimates(cfg, option, hours, traffic, now):
     parts = []
 
     def part(item, basis, amount):
-        row = dict(item=item, basis=basis, currency="USD", observed_at=stamp(now),
-                   source="simulator tariff v1 (synthetic)")
+        row = dict(
+            item=item,
+            basis=basis,
+            currency="USD",
+            observed_at=stamp(now),
+            source="simulator tariff v1 (synthetic)",
+        )
         if amount is not None:
             row["amount"] = format(amount, "f")
         parts.append(row)
 
     for basis, rate, units in [
         ("vCPU-hours", size["cpu_hour"], size["vcpu"]),
-        ("GiB RAM-hours", size["ram_gib_hour"], Decimal(size["ram_mib"]) / 1024)
+        ("GiB RAM-hours", size["ram_gib_hour"], Decimal(size["ram_mib"]) / 1024),
     ]:
         amount = None if rate is None else hours * units * Decimal(rate) * factor
         part("compute", f"{units} x {hours} hours, {basis}", amount)
@@ -63,8 +86,11 @@ def estimates(cfg, option, hours, traffic, now):
     part("ipv4", "Ephemeral external IPv4 x hours", hours * Decimal("0.005") * (family != "ipv6"))
     part("ipv6", "Ephemeral external IPv6 x hours", Decimal(0))
     rate = "0.08" if option["network"]["tier"] == "standard" else "0.12"
-    part("traffic", "Outbound GiB per VM over requested duration",
-         None if traffic is None else Decimal(str(traffic)) * Decimal(rate))
+    part(
+        "traffic",
+        "Outbound GiB per VM over requested duration",
+        None if traffic is None else Decimal(str(traffic)) * Decimal(rate),
+    )
     return parts
 
 
@@ -93,10 +119,17 @@ def plan(cfg, policy, req, now):
         if amount is None:
             reasons.extend(f"Missing {p['item']} estimate: {p['basis']}" for p in parts if "amount" not in p)
         else:
-            candidate.update(per_node_total=format(amount, "f"), group_total=format(amount * req["count"], "f"))
+            candidate.update(
+                per_node_total=format(amount, "f"), group_total=format(amount * req["count"], "f")
+            )
         candidates.append(candidate)
     complete = bool(candidates) and all("per_node_total" in c for c in candidates)
     if req["strategy"] == "lowest_cost" and complete:
         candidates.sort(key=lambda c: Decimal(c["per_node_total"]))
-    return dict(plan_id=pid, issued_at=stamp(now), valid_until=stamp(now + timedelta(minutes=10)),
-                complete=complete, candidates=candidates)
+    return dict(
+        plan_id=pid,
+        issued_at=stamp(now),
+        valid_until=stamp(now + timedelta(minutes=10)),
+        complete=complete,
+        candidates=candidates,
+    )

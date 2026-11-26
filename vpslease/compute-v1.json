@@ -1,0 +1,303 @@
+{
+  "methods": {
+    "disks.delete": {
+      "httpMethod": "DELETE",
+      "parameters": [
+        "disk",
+        "project",
+        "requestId",
+        "zone"
+      ],
+      "path": "projects/{project}/zones/{zone}/disks/{disk}"
+    },
+    "disks.get": {
+      "httpMethod": "GET",
+      "parameters": [
+        "disk",
+        "project",
+        "zone"
+      ],
+      "path": "projects/{project}/zones/{zone}/disks/{disk}"
+    },
+    "instances.delete": {
+      "httpMethod": "DELETE",
+      "parameters": [
+        "instance",
+        "noGracefulShutdown",
+        "project",
+        "requestId",
+        "zone"
+      ],
+      "path": "projects/{project}/zones/{zone}/instances/{instance}"
+    },
+    "instances.get": {
+      "httpMethod": "GET",
+      "parameters": [
+        "instance",
+        "project",
+        "zone"
+      ],
+      "path": "projects/{project}/zones/{zone}/instances/{instance}"
+    },
+    "instances.insert": {
+      "httpMethod": "POST",
+      "parameters": [
+        "project",
+        "requestId",
+        "sourceInstanceTemplate",
+        "sourceMachineImage",
+        "zone"
+      ],
+      "path": "projects/{project}/zones/{zone}/instances",
+      "request": {
+        "$ref": "Instance"
+      }
+    },
+    "subnetworks.get": {
+      "httpMethod": "GET",
+      "parameters": [
+        "project",
+        "region",
+        "subnetwork",
+        "views"
+      ],
+      "path": "projects/{project}/regions/{region}/subnetworks/{subnetwork}"
+    },
+    "zoneOperations.get": {
+      "httpMethod": "GET",
+      "parameters": [
+        "operation",
+        "project",
+        "zone"
+      ],
+      "path": "projects/{project}/zones/{zone}/operations/{operation}"
+    },
+    "zoneOperations.list": {
+      "httpMethod": "GET",
+      "parameters": [
+        "filter",
+        "maxResults",
+        "orderBy",
+        "pageToken",
+        "project",
+        "returnPartialSuccess",
+        "zone"
+      ],
+      "path": "projects/{project}/zones/{zone}/operations"
+    }
+  },
+  "revision": "20261106",
+  "schema": {
+    "$defs": {
+      "AccessConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "networkTier": {
+            "enum": [
+              "FIXED_STANDARD",
+              "PREMIUM",
+              "STANDARD",
+              "STANDARD_OVERRIDES_FIXED_STANDARD"
+            ],
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "DIRECT_IPV6",
+              "ONE_TO_ONE_NAT"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AttachedDisk": {
+        "additionalProperties": false,
+        "properties": {
+          "autoDelete": {
+            "type": "boolean"
+          },
+          "boot": {
+            "type": "boolean"
+          },
+          "initializeParams": {
+            "$ref": "#/$defs/AttachedDiskInitializeParams"
+          }
+        },
+        "type": "object"
+      },
+      "AttachedDiskInitializeParams": {
+        "additionalProperties": false,
+        "properties": {
+          "diskName": {
+            "type": "string"
+          },
+          "diskSizeGb": {
+            "type": "string"
+          },
+          "diskType": {
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "sourceImage": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Instance": {
+        "additionalProperties": false,
+        "properties": {
+          "disks": {
+            "items": {
+              "$ref": "#/$defs/AttachedDisk"
+            },
+            "type": "array"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "machineType": {
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/$defs/Metadata"
+          },
+          "name": {
+            "pattern": "[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?",
+            "type": "string"
+          },
+          "networkInterfaces": {
+            "items": {
+              "$ref": "#/$defs/NetworkInterface"
+            },
+            "type": "array"
+          },
+          "scheduling": {
+            "$ref": "#/$defs/Scheduling"
+          },
+          "serviceAccounts": {
+            "items": {
+              "$ref": "#/$defs/ServiceAccount"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "Metadata": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "pattern": "[a-zA-Z0-9-_]{1,128}",
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "NetworkInterface": {
+        "additionalProperties": false,
+        "properties": {
+          "accessConfigs": {
+            "items": {
+              "$ref": "#/$defs/AccessConfig"
+            },
+            "type": "array"
+          },
+          "ipv6AccessConfigs": {
+            "items": {
+              "$ref": "#/$defs/AccessConfig"
+            },
+            "type": "array"
+          },
+          "stackType": {
+            "enum": [
+              "IPV4_IPV6",
+              "IPV4_ONLY",
+              "IPV6_ONLY"
+            ],
+            "type": "string"
+          },
+          "subnetwork": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Scheduling": {
+        "additionalProperties": false,
+        "properties": {
+          "automaticRestart": {
+            "type": "boolean"
+          },
+          "instanceTerminationAction": {
+            "enum": [
+              "DELETE",
+              "INSTANCE_TERMINATION_ACTION_UNSPECIFIED",
+              "STOP"
+            ],
+            "type": "string"
+          },
+          "onHostMaintenance": {
+            "enum": [
+              "MIGRATE",
+              "TERMINATE"
+            ],
+            "type": "string"
+          },
+          "provisioningModel": {
+            "enum": [
+              "FLEX_START",
+              "RESERVATION_BOUND",
+              "SPOT",
+              "STANDARD"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ServiceAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$ref": "#/$defs/Instance"
+  },
+  "sha256": "04cb923d7febd90e86a112049950154972b26d4eaa4c4fb5473837d7d66e339e",
+  "url": "https://www.googleapis.com/discovery/v1/apis/compute/v1/rest"
+}

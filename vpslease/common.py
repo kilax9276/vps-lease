@@ -53,8 +53,10 @@ formats = FormatChecker()
 def datetime_format(value):
     if not isinstance(value, str):
         return True
-    return bool(re.fullmatch(r"\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d(?:\.\d+)?(?:[Zz]|[+-]\d\d:\d\d)", value)
-                and instant(value).utcoffset() is not None)
+    return bool(
+        re.fullmatch(r"\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d(?:\.\d+)?(?:[Zz]|[+-]\d\d:\d\d)", value)
+        and instant(value).utcoffset() is not None
+    )
 
 
 def validate(name, obj):

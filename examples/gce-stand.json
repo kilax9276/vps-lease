@@ -1,0 +1,150 @@
+{
+  "provider": "gce",
+  "projects": {
+    "lab": {
+      "token_env": "LEASE_LAB_TOKEN",
+      "project": "replace-lab-stand",
+      "project_number": "100000000001",
+      "quota": 2,
+      "max_hours": 168,
+      "max_hourly_usd": "1.0",
+      "markets": [
+        "spot",
+        "standard"
+      ],
+      "tiers": [
+        "standard"
+      ],
+      "templates": [
+        "ubuntu-ci-v1"
+      ],
+      "regions": [
+        "europe-west3"
+      ],
+      "allow_paid": false
+    },
+    "spotbridge2": {
+      "token_env": "LEASE_SPOTBRIDGE_TOKEN",
+      "project": "replace-spotbridge2-stand",
+      "project_number": "100000000002",
+      "quota": 2,
+      "max_hours": 24,
+      "max_hourly_usd": "0.2",
+      "markets": [
+        "spot",
+        "standard"
+      ],
+      "tiers": [
+        "standard"
+      ],
+      "templates": [
+        "mvpn-exit-v1"
+      ],
+      "regions": [
+        "europe-west3"
+      ],
+      "allow_paid": false
+    }
+  },
+  "regions": {
+    "europe-west3": {
+      "country": "DE",
+      "zones": [
+        "europe-west3-a"
+      ],
+      "subnet": "lease-stand"
+    }
+  },
+  "templates": {
+    "ubuntu-ci-v1": {
+      "purposes": [
+        "test"
+      ],
+      "arch": "x86_64",
+      "image": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64"
+    },
+    "mvpn-exit-v1": {
+      "bootstrap_prefix": "sb2-v1:",
+      "bootstrap_metadata": "spotbridge-bootstrap-ref",
+      "purposes": [
+        "exit",
+        "relay"
+      ],
+      "arch": "x86_64",
+      "image": "projects/replace-spotbridge2-stand/global/images/receiver-approved-v1",
+      "service_account": "receiver@replace-spotbridge2-stand.iam.gserviceaccount.com"
+    }
+  },
+  "machines": {
+    "e2-micro": {
+      "arch": "x86_64",
+      "vcpu": 2,
+      "ram_mib": 1024
+    }
+  },
+  "allow_paid": false,
+  "price_max_age_seconds": 86400,
+  "tariffs": [],
+  "verified_options": [
+    {
+      "geo": {
+        "country": "DE",
+        "region": "europe-west3",
+        "zone": "europe-west3-a"
+      },
+      "market": "spot",
+      "machine_type": "e2-micro",
+      "network": {
+        "family": "ipv4",
+        "tier": "standard"
+      },
+      "template_id": "ubuntu-ci-v1",
+      "capacity": "unknown"
+    },
+    {
+      "geo": {
+        "country": "DE",
+        "region": "europe-west3",
+        "zone": "europe-west3-a"
+      },
+      "market": "spot",
+      "machine_type": "e2-micro",
+      "network": {
+        "family": "ipv4",
+        "tier": "standard"
+      },
+      "template_id": "mvpn-exit-v1",
+      "capacity": "unknown"
+    },
+    {
+      "geo": {
+        "country": "DE",
+        "region": "europe-west3",
+        "zone": "europe-west3-a"
+      },
+      "market": "standard",
+      "machine_type": "e2-micro",
+      "network": {
+        "family": "ipv4",
+        "tier": "standard"
+      },
+      "template_id": "ubuntu-ci-v1",
+      "capacity": "unknown"
+    },
+    {
+      "geo": {
+        "country": "DE",
+        "region": "europe-west3",
+        "zone": "europe-west3-a"
+      },
+      "market": "standard",
+      "machine_type": "e2-micro",
+      "network": {
+        "family": "ipv4",
+        "tier": "standard"
+      },
+      "template_id": "mvpn-exit-v1",
+      "capacity": "unknown"
+    }
+  ]
+}

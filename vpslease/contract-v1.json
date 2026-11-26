@@ -900,6 +900,29 @@
         }
       ]
     },
+    "ReceiverBootstrap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generation", "slot", "relay_port", "ingress", "receiver"],
+      "properties": {
+        "generation": {"type": "string", "format": "uuid"},
+        "slot": {"type": "integer", "minimum": 1, "maximum": 8000},
+        "relay_port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+        "ingress": {"allOf": [{"$ref": "#/$defs/IPSet"}, {"minProperties": 1}]},
+        "receiver": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["transport_ca_crt", "transport_server_crt", "transport_server_key", "wg_key", "peer_public"],
+          "properties": {
+            "transport_ca_crt": {"type": "string", "pattern": "^-----BEGIN CERTIFICATE-----", "maxLength": 12000},
+            "transport_server_crt": {"type": "string", "pattern": "^-----BEGIN CERTIFICATE-----", "maxLength": 12000},
+            "transport_server_key": {"type": "string", "pattern": "^-----BEGIN (?:EC |RSA )?PRIVATE KEY-----", "maxLength": 12000},
+            "wg_key": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"},
+            "peer_public": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"}
+          }
+        }
+      }
+    },
     "ExitStatus": {
       "type": "object",
       "properties": {
@@ -965,6 +988,10 @@
       ],
       "additionalProperties": false,
       "allOf": [
+        {
+          "if": {"properties": {"phase": {"enum": ["bootstrapping", "detaching"]}}},
+          "then": {"required": ["request", "generation", "lease_id"]}
+        },
         {
           "if": {
             "properties": {

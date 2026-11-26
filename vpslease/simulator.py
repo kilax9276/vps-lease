@@ -1,4 +1,5 @@
 """Separate durable provider inventory. Polling progresses asynchronous zonal operations."""
+
 import json
 import uuid
 
@@ -31,8 +32,10 @@ class Simulator:
 
     def get(self, spec, kind):
         with transaction(self.path, False) as db:
-            item = db.execute("SELECT body FROM inventory WHERE project=? AND zone=? AND name=? AND kind=?",
-                              (*self.key(spec), kind)).fetchone()
+            item = db.execute(
+                "SELECT body FROM inventory WHERE project=? AND zone=? AND name=? AND kind=?",
+                (*self.key(spec), kind),
+            ).fetchone()
         return json.loads(item[0]) if item else None
 
     def submit(self, spec, action, request_id):
@@ -46,10 +49,14 @@ class Simulator:
             target = None
             if action != "insert":
                 kind = "instances" if action == "delete-vm" else "disks"
-                found = db.execute("SELECT body FROM inventory WHERE project=? AND zone=? AND name=? AND kind=?",
-                                   (*self.key(spec), kind)).fetchone()
+                found = db.execute(
+                    "SELECT body FROM inventory WHERE project=? AND zone=? AND name=? AND kind=?",
+                    (*self.key(spec), kind),
+                ).fetchone()
                 target = json.loads(found[0])["id"] if found else None
-            db.execute("INSERT INTO ops VALUES(?,?,?,?,?,NULL)", (request_id, name, action, canonical(spec), target))
+            db.execute(
+                "INSERT INTO ops VALUES(?,?,?,?,?,NULL)", (request_id, name, action, canonical(spec), target)
+            )
             lost = self._fault(db, spec, "timeout")
             if lost:
                 db.execute("DELETE FROM faults WHERE allocation=? AND event='timeout'", (spec["allocation"],))
@@ -57,7 +64,15 @@ class Simulator:
             raise ProviderError("timeout", "Provider accepted operation, response lost")
         return name
 
-    def poll(self, spec, name, request_id):
+    def find_operation(self, spec, action, rid):
+        with transaction(self.path, False) as db:
+            row = db.execute(
+                "SELECT name FROM ops WHERE request_id=? AND spec=? AND action=?",
+                (rid, canonical(spec), action),
+            ).fetchone()
+            return row["name"] if row else None
+
+    def poll(self, spec, name, request_id, action):
         with transaction(self.path) as db:
             op = db.execute("SELECT * FROM ops WHERE name=? AND request_id=?", (name, request_id)).fetchone()
             if not op or op["spec"] != canonical(spec):
@@ -71,33 +86,53 @@ class Simulator:
             if action == "insert":
                 if self._fault(db, spec, "capacity"):
                     failure = "capacity"
-                elif db.execute("SELECT 1 FROM inventory WHERE project=? AND zone=? AND name=?", key).fetchone():
+                elif db.execute(
+                    "SELECT 1 FROM inventory WHERE project=? AND zone=? AND name=?", key
+                ).fetchone():
                     failure = "name-conflict"
                 else:
-                    vm, disk = self._objects(spec)
+                    vm, disk = self._objects(db, spec)
                     for kind, body in (("instances", vm), ("disks", disk)):
                         db.execute("INSERT INTO inventory VALUES(?,?,?,?,?)", (*key, kind, canonical(body)))
                     target = vm["id"]
             else:
                 kind = "instances" if action == "delete-vm" else "disks"
                 target = op["target"]
-                db.execute("""DELETE FROM inventory WHERE project=? AND zone=? AND name=? AND kind=?
-                              AND json_extract(body,'$.id')=?""", (*key, kind, target))
+                db.execute(
+                    """DELETE FROM inventory WHERE project=? AND zone=? AND name=? AND kind=?
+                              AND json_extract(body,'$.id')=?""",
+                    (*key, kind, target),
+                )
             result = dict(done=True, error=failure, target_id=target)
             db.execute("UPDATE ops SET result=? WHERE name=?", (canonical(result), name))
             return result
 
     @staticmethod
-    def _objects(spec):
+    def _objects(db, spec):
         serial = uuid.UUID(spec["allocation"]).int
         base = dict(name=spec["name"], zone=spec["zone"], labels=labels(spec))
         tier = spec["network"]["tier"].upper()
         family = spec["network"]["family"]
         nic = dict(stackType=stack(family))
-        if family != "ipv6":
-            nic["accessConfigs"] = [dict(networkTier=tier, natIP=f"192.0.2.{1 + serial % 254}")]
-        if family != "ipv4":
-            nic["ipv6AccessConfigs"] = [dict(networkTier=tier, externalIpv6=f"2001:db8::{1 + serial % 65534:x}")]
+        existing = [
+            json.loads(r[0])["networkInterfaces"][0]
+            for r in db.execute("SELECT body FROM inventory WHERE kind='instances'")
+        ]
+        for version, field, address, limit in (
+            (4, "accessConfigs", "natIP", 254),
+            (6, "ipv6AccessConfigs", "externalIpv6", 65534),
+        ):
+            if family not in ("dual", f"ipv{version}"):
+                continue
+            assigned = {entry[address] for other in existing for entry in other.get(field, [])}
+            for offset in range(limit):
+                suffix = 1 + (serial + offset) % limit
+                ip = f"192.0.2.{suffix}" if version == 4 else f"2001:db8::{suffix:x}"
+                if ip not in assigned:
+                    nic[field] = [dict(networkTier=tier, **{address: ip})]
+                    break
+            else:
+                raise ProviderError("address-capacity", "Simulator address pool is exhausted", False)
         vm = dict(**base, id=str(serial >> 65), status="RUNNING", networkInterfaces=[nic])
         return vm, dict(**base, id=str(serial >> 64))
 
@@ -110,5 +145,6 @@ class Simulator:
 
     @staticmethod
     def _fault(db, spec, event):
-        return db.execute("SELECT 1 FROM faults WHERE allocation=? AND event=?",
-                          (spec["allocation"], event)).fetchone()
+        return db.execute(
+            "SELECT 1 FROM faults WHERE allocation=? AND event=?", (spec["allocation"], event)
+        ).fetchone()

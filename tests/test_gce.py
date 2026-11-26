@@ -1,0 +1,174 @@
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from uuid import uuid4
+
+from vpslease import catalog
+from vpslease.common import Problem, stamp, utc, validate
+from vpslease.dry_run import render
+from vpslease.gce import DISCOVERY, GoogleCompute, INSTANCE
+from vpslease.server import load
+from vpslease.service import Service
+from vpslease.worker import Worker
+
+
+class Transport:
+    """Only the exact documented zonal paths used by the adapter are served."""
+
+    def __init__(self):
+        self.resources = {}
+        self.operations = {}
+        self.denied = False
+        self.lose_reply = True
+        self.root = "projects/replace-lab-stand/zones/europe-west3-a/"
+
+    def __call__(self, method, path, query, body, api="compute"):
+        if api == "resource-manager":
+            return 200, dict(name="projects/100000000001", projectId="replace-lab-stand", state="ACTIVE")
+        if path == "projects/replace-lab-stand/regions/europe-west3/subnetworks/lease-stand":
+            return 200, dict(name="lease-stand", region="europe-west3", stackType="IPV4_ONLY")
+        assert path.startswith(self.root)
+        if method == "GET":
+            collection = path[len(self.root) :]
+            if collection == "operations":
+                rid = query["filter"].split('"')[1]
+                return 200, dict(
+                    items=[op for op in self.operations.values() if op["clientOperationId"] == rid]
+                )
+            if collection.startswith("operations/"):
+                return 200, self.operations[collection.split("/")[-1]]
+            return (200, self.resources[path]) if path in self.resources else (404, {})
+        rid = query["requestId"]
+        if method == "POST":
+            INSTANCE.validate(body)
+            path += "/" + body["name"]
+            (nic,) = body["networkInterfaces"]
+            nic["accessConfigs"][0]["natIP"] = "192.0.2.42"
+            vm = dict(
+                name=body["name"],
+                zone="europe-west3-a",
+                labels=body["labels"],
+                id="100",
+                status="RUNNING",
+                networkInterfaces=[nic],
+            )
+            self.resources[path] = vm
+            self.resources[path.replace("/instances/", "/disks/")] = {**vm, "id": "101"}
+            target = "100"
+        else:
+            if self.denied:
+                return 403, {}
+            target = self.resources.pop(path)["id"]
+        op = dict(
+            name="operation-" + rid,
+            clientOperationId=rid,
+            operationType="insert" if method == "POST" else "delete",
+            targetLink="https://www.googleapis.com/compute/v1/" + path,
+            targetId=target,
+            status="DONE",
+        )
+        self.operations[op["name"]] = op
+        if self.lose_reply:
+            self.lose_reply = False
+            return 503, {}
+        return 200, op
+
+
+class GoogleTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = json.loads(Path("examples/gce-stand.json").read_text())
+        self.req = json.loads(Path("examples/gce-lease.json").read_text())
+        self.now = utc()
+        self.policy = self.cfg["projects"]["lab"]
+        self.opt = catalog.exact(self.cfg, self.policy, self.req)
+
+    def tariff(self):
+        row = dict(usd_per_unit="0.001", observed_at=stamp(self.now), source="fixture Google SKU")
+        self.cfg["tariffs"] = [
+            dict(
+                option={k: v for k, v in self.opt.items() if k != "capacity"},
+                rates={k: row.copy() for k in ("cpu", "ram", "pd", "ipv4", "ipv6", "egress")},
+            )
+        ]
+
+    def test_price_freshness_and_paid_gates(self):
+        with self.assertRaisesRegex(ValueError, "allow-paid"):
+            load("examples/gce-stand.json", "unused")
+        self.assertIsNone(catalog.total(catalog.estimates(self.cfg, self.opt, 1, 0, self.now)))
+        self.tariff()
+        self.assertEqual(str(catalog.total(catalog.estimates(self.cfg, self.opt, 1, 0, self.now))), "0.014")
+        self.cfg["tariffs"][0]["rates"]["cpu"]["observed_at"] = "2020-01-01T00:00:00Z"
+        self.assertIsNone(catalog.total(catalog.estimates(self.cfg, self.opt, 1, 0, self.now)))
+        with self.assertRaises(Problem):
+            catalog.exact(
+                self.cfg, self.policy, {**self.req, "network": {"tier": "premium", "family": "ipv4"}}
+            )
+
+    def test_offline_google_lifecycle(self):
+        self.policy["allow_paid"] = True
+        self.tariff()
+        transport = Transport()
+        with tempfile.TemporaryDirectory() as state:
+            svc = Service(Path(state) / "lease.db", self.cfg, GoogleCompute(transport), lambda: self.now)
+            key = str(uuid4())
+            svc.put("lab", key, self.req)
+            worker = Worker(svc)
+            for _ in range(10):
+                worker.tick()
+            result = svc.get("lab", key)
+            validate("LeaseStatus", result)
+            self.assertEqual(result["resource"]["instance_id"], "100")
+            svc.delete("lab", key)
+            transport.denied = True
+            for _ in range(4):
+                worker.tick()
+            self.assertEqual(svc.get("lab", key)["error"]["code"], "google-403")
+            transport.denied = False
+            for _ in range(12):
+                worker.tick()
+            self.assertEqual(svc.get("lab", key)["phase"], "deleted")
+            self.assertFalse(transport.resources)
+            self.assertEqual(len(transport.operations), 3)
+            with self.assertRaisesRegex(ValueError, "different provider"):
+                Service(svc.path, {**self.cfg, "provider": "simulator"}, transport)
+
+    def test_discovery_and_dry_run_matrix(self):
+        cfg = json.loads(Path("examples/simulator.json").read_text())
+        ids = [str(uuid4()), str(uuid4())]
+        for family in ("ipv4", "ipv6", "dual"):
+            for market in ("spot", "standard"):
+                for tier in ("standard", "premium"):
+                    req = {**self.req, "network": dict(family=family, tier=tier), "market": market}
+                    dry = render(cfg, "lab", req, *ids)
+                    body = dry["calls"][2]["body"]
+                    self.assertEqual(dry, render(cfg, "lab", req, *ids))
+                    INSTANCE.validate(body)
+                    self.assertEqual(body["scheduling"]["provisioningModel"], market.upper())
+                    self.assertEqual(body["disks"][0]["autoDelete"], False)
+                    self.assertNotIn("startup-script", str(body))
+                    self.assertEqual(body["serviceAccounts"], [])
+                    self.assertEqual(
+                        [c["method"] for c in dry["calls"]], ["GET", "GET", "POST", "DELETE", "DELETE"]
+                    )
+        self.assertEqual(DISCOVERY["methods"]["instances.insert"]["request"]["$ref"], "Instance")
+
+    def test_bootstrap_projection_and_reuse(self):
+        cfg = json.loads(Path("examples/simulator.json").read_text())
+        ref = "sb2-v1:" + str(uuid4())
+        req = {**self.req, "purpose": "exit", "template_id": "mvpn-exit-v1", "bootstrap_ref": ref}
+        ids = [str(uuid4()), str(uuid4())]
+        body = render(cfg, "spotbridge2", req, *ids)["calls"][2]["body"]
+        self.assertIn(dict(key="spotbridge-bootstrap-ref", value=ref), body["metadata"]["items"])
+        with tempfile.TemporaryDirectory() as state:
+            svc = Service(Path(state) / "lease.db", cfg, None)
+            group = dict(mode="partial", members=[dict(lease_id=ids[0], request=req)])
+            view = svc.put("spotbridge2", ids[1], group, True)
+            for result in (view, svc.get("spotbridge2", ids[0]), svc.list("spotbridge2", True)):
+                self.assertNotIn(ref, json.dumps(result))
+            other = copy.deepcopy(group)
+            other["members"][0]["lease_id"] = str(uuid4())
+            with self.assertRaisesRegex(Problem, "bound"):
+                svc.put("spotbridge2", str(uuid4()), other, True)
+            self.assertEqual(svc.put("spotbridge2", ids[1], group, True), view)
