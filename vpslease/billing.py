@@ -100,13 +100,25 @@ def main():
     args = parser.parse_args()
     bindings = json.loads(args.bindings.read_text())
     token_file = Path(os.environ["LEASE_GOOGLE_TOKEN_FILE"])
-    rates = snapshot(bindings, lambda page: fetch_page(token_file, page), utc())
-    with tempfile.NamedTemporaryFile(dir=args.output.parent, mode="w", delete=False) as f:
+    refresh(bindings, lambda page: fetch_page(token_file, page), utc(), args.output)
+
+
+def refresh(bindings, fetch, now, output):
+    rates = snapshot(bindings, fetch, now)
+    for entry, tariff in zip(bindings, rates):
+        missing = sorted(entry["components"].keys() - tariff["rates"].keys())
+        if missing:
+            selected = entry["option"]
+            raise RuntimeError(
+                f"Tariff refresh incomplete for {selected['machine_type']} {selected['market']} "
+                f"in {selected['geo']['region']}: {', '.join(missing)}"
+            )
+    with tempfile.NamedTemporaryFile(dir=output.parent, mode="w", delete=False) as f:
         try:
             json.dump(rates, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-            os.replace(f.name, args.output)
+            os.replace(f.name, output)
         finally:
             Path(f.name).unlink(missing_ok=True)
 

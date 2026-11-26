@@ -1,7 +1,10 @@
 import copy
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from vpslease.billing import snapshot
+from vpslease.billing import refresh, snapshot
 from vpslease.common import utc
 
 
@@ -55,3 +58,20 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(read(tiered)["pd"]["usd_per_unit"], "0.0001")
         tiers[1]["startUsageAmount"] = tiers[0]["startUsageAmount"]
         self.assertFalse(read(tiered))
+
+    def test_incomplete_refresh_preserves_previous_snapshot(self):
+        option = dict(geo=dict(region="europe-west3"), market="spot", machine_type="e2-micro")
+        spec = dict(sku="sku-cpu", usage_type="Preemptible", billing_unit="h", estimate_units_per_billing_unit=1)
+        bindings = [dict(option=option, components=dict(cpu=spec))]
+        price = dict(currencyCode="USD", nanos=25000000)
+        sku = dict(skuId="sku-cpu", name="test-sku", serviceRegions=["europe-west3"],
+                   category=dict(usageType="Preemptible"),
+                   pricingInfo=[dict(pricingExpression=dict(usageUnit="h", tieredRates=[dict(unitPrice=price)]))])
+        with tempfile.TemporaryDirectory() as state:
+            target = Path(state) / "tariffs.json"
+            refresh(bindings, lambda _: {"skus": [sku]}, utc(), target)
+            before = target.read_bytes()
+            self.assertEqual(json.loads(before)[0]["rates"]["cpu"]["usd_per_unit"], "0.025")
+            with self.assertRaisesRegex(RuntimeError, "Tariff refresh incomplete.*cpu"):
+                refresh(bindings, lambda _: {"skus": []}, utc(), target)
+            self.assertEqual(target.read_bytes(), before)

@@ -68,8 +68,9 @@ def group_phase(phases, removing):
 
 
 class Service:
-    def __init__(self, db_path, config, provider, now=utc):
+    def __init__(self, db_path, config, provider, now=utc, *, tariffs_file=None):
         self.path, self.config, self.provider, self.now = db_path, config, provider, now
+        self.tariffs_file = tariffs_file
         initialize(db_path, DDL)
         with transaction(db_path) as db:
             previous = db.execute("SELECT provider FROM store_identity").fetchone()
@@ -91,7 +92,8 @@ class Service:
     def plan(self, owner, request):
         validate("PlanCreate", request)
         now = self.now()
-        result = catalog.plan(self.config, self.config["projects"][owner], request, now)
+        pricing = prices.with_tariffs(self.config, self.tariffs_file)
+        result = catalog.plan(pricing, self.config["projects"][owner], request, now)
         selected = [c["request"] for c in result["candidates"]]
         with transaction(self.path) as db:
             db.execute("DELETE FROM plans WHERE expires<=?", (stamp(now),))
@@ -132,6 +134,7 @@ class Service:
                     "INSERT INTO groups_(owner,id,fingerprint,mode,updated) VALUES(?,?,?,?,?)",
                     (owner, obj_id, fingerprint, body["mode"], stamp(now)),
                 )
+            pricing = prices.with_tariffs(self.config, self.tariffs_file)
             for member, key in zip(members, keys):
                 if group and self._row(db, owner, key):
                     raise Problem(409, "member-reserved", "Member ID is already reserved")
@@ -151,7 +154,7 @@ class Service:
                             409, "plan-mismatch", "Plan expired or differs from this project or selection"
                         )
                 option = catalog.exact(self.config, policy, req)
-                charges = catalog.estimates(self.config, option, 1, None, now)
+                charges = catalog.estimates(pricing, option, 1, None, now)
                 fixed = [charge for charge in charges if charge["item"] != "traffic"]
                 rate = catalog.total(fixed)
                 if rate is None or hourly + rate > Decimal(policy["max_hourly_usd"]):

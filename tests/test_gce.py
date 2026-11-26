@@ -1,11 +1,13 @@
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
-from vpslease import catalog
+from vpslease import admin, catalog
 from vpslease.common import Problem, load_config, stamp, utc, validate
 from vpslease.db import transaction
 from vpslease.dry_run import render
@@ -109,6 +111,59 @@ class GoogleTests(unittest.TestCase):
             catalog.exact(
                 self.cfg, self.policy, {**self.req, "network": {"tier": "premium", "family": "ipv4"}}
             )
+
+    def test_live_tariff_file_applies_without_restart_and_missing_file_allows_release(self):
+        self.cfg.update(allow_paid=True, tariffs_file="tariffs.json")
+        self.policy.update(allow_paid=True, max_hourly_usd="0.04")
+        self.tariff()
+        snapshot = self.cfg.pop("tariffs")
+        plan_request = dict(
+            purpose="test", strategy="exact", count=1, duration_hours=1, egress_gib=0,
+            allowed_markets=[self.opt["market"]], allowed_locations=[self.opt["geo"]],
+            template_id=self.opt["template_id"], network=self.opt["network"], machine_type=self.opt["machine_type"],
+        )
+        credentials = {policy["token_env"]: owner for owner, policy in self.cfg["projects"].items()}
+        credentials["LEASE_GOOGLE_TOKEN_FILE"] = "unused-test-token-file"
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, credentials):
+            root = Path(directory)
+            state, config = root / "state", root / "config.json"
+            target = root / "tariffs.json"
+            config.write_text(json.dumps(self.cfg))
+            svc, _ = load(config, state, allow_paid=True)
+            self.assertFalse(svc.plan("lab", plan_request)["complete"])
+            target.write_text(json.dumps(snapshot))
+            quote = svc.plan("lab", plan_request)
+            self.assertEqual(quote["candidates"][0]["per_node_total"], "0.014")
+            key = str(uuid4())
+            transport = Transport()
+            svc.provider = GoogleCompute(transport)
+            worker = Worker(svc)
+            svc.put("lab", key, self.req)
+            for _ in range(10):
+                worker.tick()
+            self.assertEqual(svc.get("lab", key)["phase"], "resource_ready")
+
+            snapshot[0]["rates"]["cpu"]["usd_per_unit"] = "0.02"
+            staged = root / "tariffs-new.json"
+            staged.write_text(json.dumps(snapshot))
+            staged.replace(target)
+            revised = svc.plan("lab", plan_request)
+            self.assertEqual(revised["candidates"][0]["per_node_total"], "0.052")
+            with self.assertRaises(Problem) as error:
+                svc.put("lab", str(uuid4()), quote["candidates"][0]["request"])
+            self.assertEqual(error.exception.body["code"], "budget")
+
+            target.write_text('{"rates":')
+            self.assertFalse(svc.plan("lab", plan_request)["complete"])
+            overview = admin.overview(config, state)
+            self.assertEqual(overview["totals"]["leases"], 1)
+            self.assertIsNone(overview["options"][0]["hourly_usd"])
+            self.assertEqual(svc.get("lab", key)["phase"], "resource_ready")
+            self.assertEqual(svc.delete("lab", key)["phase"], "deleting")
+            for _ in range(12):
+                worker.tick()
+            self.assertEqual(svc.get("lab", key)["phase"], "deleted")
+            self.assertFalse(transport.resources)
 
     def test_offline_google_lifecycle(self):
         self.policy["allow_paid"] = True

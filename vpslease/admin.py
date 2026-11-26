@@ -65,10 +65,8 @@ def group_view(db, row):
 def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
     config = json.loads(config_path.read_text())
     policies = config["projects"]
-    config["tariffs"] = (
-        json.loads((config_path.parent / config["tariffs_file"]).read_text())
-        if "tariffs_file" in config else config.get("tariffs", [])
-    )
+    tariffs_file = config_path.parent / config["tariffs_file"] if "tariffs_file" in config else None
+    config = prices.with_tariffs(config, tariffs_file)
     now = utc()
     source = (state_path / "leases.sqlite").resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(source, uri=True, timeout=3)) as db:

@@ -17,8 +17,7 @@ from .worker import Worker
 
 def load(config, directory, allow_paid=False):
     cfg = load_config(config)
-    if "tariffs_file" in cfg:
-        cfg["tariffs"] = json.loads((Path(config).parent / cfg["tariffs_file"]).read_text())
+    tariffs_file = Path(config).parent / cfg["tariffs_file"] if "tariffs_file" in cfg else None
     backend = cfg["provider"]
     if backend not in ("simulator", "gce"):
         raise ValueError("Unknown provider")
@@ -48,7 +47,7 @@ def load(config, directory, allow_paid=False):
         provider = GoogleCompute(ComputeTransport(os.environ["LEASE_GOOGLE_TOKEN_FILE"]))
     else:
         provider = Simulator(directory / "simulator.sqlite")
-    return Service(directory / "leases.sqlite", cfg, provider), tokens
+    return Service(directory / "leases.sqlite", cfg, provider, tariffs_file=tariffs_file), tokens
 
 
 class Handler(BaseHTTPRequestHandler):
