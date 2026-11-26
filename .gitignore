@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.sqlite*
+*.db
+*.db-*
+runtime/
+state/
+private/
+build/
+dist/
