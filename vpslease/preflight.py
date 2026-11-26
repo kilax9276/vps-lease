@@ -16,7 +16,17 @@ from .provider import ProviderError
 from .service import allocation_spec
 
 
-def check_image(provider, spec, boot):
+def architecture(resource, expected, kind):
+    reported = resource.get("architecture")
+    if reported in (None, "", "ARCHITECTURE_UNSPECIFIED", "UNDEFINED_ARCHITECTURE"):
+        return None
+    actual = {"X86_64": "x86_64", "ARM64": "aarch64"}.get(str(reported))
+    if actual != expected:
+        raise ProviderError(f"{kind}-architecture", f"Compute {kind} architecture differs from the configured profile", False)
+    return actual
+
+
+def check_image(provider, spec, boot, expected_architecture):
     reference = re.fullmatch(
         r"(?:(?:https://(?:compute|www)\.googleapis\.com/compute/v1/)?projects/([a-z0-9-]+)/)?"
         r"global/images/(family/)?([a-z0-9-]+)", boot["sourceImage"],
@@ -40,7 +50,8 @@ def check_image(provider, spec, boot):
     if not 0 < disk_size <= int(boot["diskSizeGb"]):
         raise ProviderError("boot-disk-size", "Boot image does not fit the configured lease disk", False)
     return dict(project=project or spec["project"], name=image["name"], disk_size_gb=disk_size,
-                lease_disk_size_gb=int(boot["diskSizeGb"]))
+                lease_disk_size_gb=int(boot["diskSizeGb"]),
+                architecture=architecture(image, expected_architecture, "image"))
 
 
 def check(config, owner, request, transport, now):
@@ -70,14 +81,17 @@ def check(config, owner, request, transport, now):
         or machine.get("memoryMb") != expected["ram_mib"]
     ):
         raise ProviderError("machine-mismatch", "Compute machine type differs from the configured name, zone or size", False)
-    image = check_image(provider, spec, boot)
+    machine_architecture = architecture(machine, expected["arch"], "machine")
+    image = check_image(provider, spec, boot, expected["arch"])
     charges = [row for row in catalog.estimates(config, option, 1, None, now) if row["item"] != "traffic"]
     amount = catalog.total(charges)
     limit = policy["max_hourly_usd"]
     return dict(
         checked_at=stamp(now), discovery_revision=DISCOVERY["revision"], option=option,
         project=spec["project"], project_number=spec["project_number"], subnetwork=spec["subnet"],
-        machine=dict(vcpus=machine["guestCpus"], ram_mib=machine["memoryMb"]), image=image,
+        expected_architecture=expected["arch"],
+        machine=dict(vcpus=machine["guestCpus"], ram_mib=machine["memoryMb"], architecture=machine_architecture),
+        image=image,
         pricing=dict(charges=charges, hourly_usd=format(amount, "f") if amount is not None else None,
                      policy_hourly_limit_usd=limit, within_policy=amount <= Decimal(limit) if amount is not None else None,
                      image_transfer=prices.image_transfer(config, option, now)),

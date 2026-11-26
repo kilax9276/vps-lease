@@ -112,7 +112,8 @@ class GoogleTests(unittest.TestCase):
         resources = {
             "projects/100000000001": dict(name="projects/100000000001", projectId=project, state="ACTIVE"),
             subnet: dict(name="lease-stand", region="europe-west3", stackType="IPV4_ONLY"),
-            machine: dict(name="e2-micro", zone="zones/europe-west3-a", guestCpus=2, memoryMb=1024),
+            machine: dict(name="e2-micro", zone="zones/europe-west3-a", guestCpus=2, memoryMb=1024,
+                          architecture="X86_64"),
             image_family: dict(name="ubuntu-2404-revision", family="ubuntu-2404-lts-amd64", status="READY", diskSizeGb="10"),
             image_name: dict(name="ubuntu-2404-revision", status="READY", diskSizeGb="11"),
         }
@@ -128,11 +129,27 @@ class GoogleTests(unittest.TestCase):
             ("compute", image_family),
         ])
         self.assertEqual(result["image"]["name"], "ubuntu-2404-revision")
+        self.assertEqual(result["expected_architecture"], "x86_64")
+        self.assertEqual(result["machine"]["architecture"], "x86_64")
+        self.assertIsNone(result["image"]["architecture"])
         self.assertEqual(result["option"]["capacity"], "unknown")
         self.assertIsNotNone(result["pricing"]["hourly_usd"])
         self.assertFalse(result["pricing"]["within_policy"])
         standard = preflight(self.cfg, "lab", {**self.req, "market": "standard"}, transport, self.now)
         self.assertIsNone(standard["pricing"]["within_policy"])
+
+        resources[image_family]["architecture"] = "ARM64"
+        with self.assertRaisesRegex(Problem, "image architecture differs"):
+            preflight(self.cfg, "lab", self.req, transport, self.now)
+        resources[image_family]["architecture"] = "X86_64"
+        resources[machine]["architecture"] = "ARCHITECTURE_UNSPECIFIED"
+        result = preflight(self.cfg, "lab", self.req, transport, self.now)
+        self.assertIsNone(result["machine"]["architecture"])
+        self.assertEqual(result["image"]["architecture"], "x86_64")
+        resources[machine]["architecture"] = "ARM64"
+        with self.assertRaisesRegex(Problem, "machine architecture differs"):
+            preflight(self.cfg, "lab", self.req, transport, self.now)
+        resources[machine]["architecture"] = "X86_64"
 
         self.cfg["templates"][self.req["template_id"]]["image"] = "https://compute.googleapis.com/compute/v1/" + image_name
         with self.assertRaisesRegex(Problem, "does not fit"):

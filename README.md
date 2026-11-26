@@ -100,6 +100,8 @@ lease wait "$id" --until deleted
 Она сверяет номер проекта, подсеть, параметры машины и готовый образ,
 проверяет размер загрузочного диска и сравнивает сохранённую почасовую
 оценку с лимитом проекта. Тариф с пробелами даёт `within_policy=null`.
+Архитектуры машины и образа сверяются с профилем. Если Google не указал
+архитектуру, соответствующее поле отчёта содержит `null`.
 Наличие ёмкости проверяется при пробной аренде. [Machine Types](https://docs.cloud.google.com/compute/docs/reference/rest/v1/machineTypes/get) · [Images](https://docs.cloud.google.com/compute/docs/reference/rest/v1/images/get) · [Image Families](https://docs.cloud.google.com/compute/docs/reference/rest/v1/images/getFromFamily)
 
 После неоднозначного ответа адаптер ищет зональную операцию по UUID и сверяет цель. Для insert он также читает VM с сохранённым именем. При длительном простое, когда и операция, и VM уже недоступны и прошёл гарантированный час хранения операций, состояние остаётся неопределённым до сверки оператором. Для удаления выполняется проверка инвентаря с привязкой к меткам и числовому ID. Стенд предполагает эксклюзивное управление именами VM и дисков службой аренды. [Хранение операций Compute](https://docs.cloud.google.com/compute/docs/instances/viewing-compute-operations)
