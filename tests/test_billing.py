@@ -35,5 +35,23 @@ class BillingTests(unittest.TestCase):
         for override in (dict(serviceRegions=["other"]), dict(category=dict(usageType="Preemptible"))):
             self.assertFalse(read({**sku, **override}))
         tiered = copy.deepcopy(sku)
-        tiered["pricingInfo"][0]["pricingExpression"]["tieredRates"] *= 2
+        tiered["pricingInfo"][0]["pricingExpression"]["tieredRates"] = [
+            dict(startUsageAmount=0, unitPrice=dict(currencyCode="USD", nanos=0)),
+            dict(startUsageAmount=30, unitPrice=dict(currencyCode="USD", nanos=73000000)),
+        ]
+        self.assertFalse(read(tiered))
+        component["tier_policy"] = "upper_bound"
+        rate = read(tiered)["pd"]
+        self.assertEqual(rate["usd_per_unit"], "0.0001")
+        self.assertTrue(rate["source"].endswith(" (upper tier bound)"))
+
+        # The largest rate can occur in the middle of the pricing schedule.
+        tiers = tiered["pricingInfo"][0]["pricingExpression"]["tieredRates"]
+        tiers.append(dict(startUsageAmount=80, unitPrice=dict(currencyCode="USD", nanos=50000000)))
+        self.assertEqual(read(tiered)["pd"]["usd_per_unit"], "0.0001")
+
+        # Google also represents a free initial interval by omitting the zero tier.
+        tiers.pop(0)
+        self.assertEqual(read(tiered)["pd"]["usd_per_unit"], "0.0001")
+        tiers[1]["startUsageAmount"] = tiers[0]["startUsageAmount"]
         self.assertFalse(read(tiered))

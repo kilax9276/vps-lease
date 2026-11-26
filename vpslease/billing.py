@@ -42,23 +42,33 @@ def snapshot(bindings, fetch, now):
                 continue
             expr = info[-1]["pricingExpression"]
             tiers = expr.get("tieredRates", [])
-            if (
-                expr["usageUnit"] != spec["billing_unit"]
-                or len(tiers) != 1
-                or tiers[0].get("startUsageAmount", 0) != 0
-            ):
+            if expr["usageUnit"] != spec["billing_unit"] or not tiers:
                 continue
-            money = tiers[0]["unitPrice"]
-            if money["currencyCode"] != "USD":
+            thresholds = [Decimal(str(tier.get("startUsageAmount", 0))) for tier in tiers]
+            if any(not start.is_finite() or start < 0 for start in thresholds):
                 continue
-            price = Decimal(money.get("units", "0")) + Decimal(money.get("nanos", 0)) / 10**9
+            if any(left >= right for left, right in zip(thresholds, thresholds[1:])):
+                continue
+            tiered = len(tiers) > 1 or thresholds[0] != 0
+            if tiered and spec.get("tier_policy") != "upper_bound":
+                continue
+            amounts = [tier["unitPrice"] for tier in tiers]
+            if any(money["currencyCode"] != "USD" for money in amounts):
+                continue
+            prices = [
+                Decimal(money.get("units", "0")) + Decimal(money.get("nanos", 0)) / 10**9
+                for money in amounts
+            ]
             factor = Decimal(spec["estimate_units_per_billing_unit"])
-            if not factor.is_finite() or factor <= 0 or price < 0:
+            if not factor.is_finite() or factor <= 0 or any(not p.is_finite() or p < 0 for p in prices):
                 raise ValueError("Invalid SKU conversion or rate")
+            source = "Google Cloud Billing " + sku["name"]
+            if tiered:
+                source += " (upper tier bound)"
             rates[component] = dict(
-                usd_per_unit=format(price / factor, "f"),
+                usd_per_unit=format(max(prices) / factor, "f"),
                 observed_at=stamp(now),
-                source="Google Cloud Billing " + sku["name"],
+                source=source,
             )
         tariffs.append(dict(option=entry["option"], rates=rates))
     return tariffs
