@@ -1,5 +1,6 @@
 import copy
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -203,7 +204,9 @@ class Lifecycle(unittest.TestCase):
         self.ticks()
 
         started, respond, stop = threading.Event(), threading.Event(), threading.Event()
+        fail_scan, scan_failed = threading.Event(), threading.Event()
         original_get = self.p.get
+        original_batches = self.w._batches
 
         def delayed_get(spec, kind):
             if spec["lease"] == self.key:
@@ -211,10 +214,23 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue(respond.wait(8))
             return original_get(spec, kind)
 
-        with patch.object(self.p, "get", side_effect=delayed_get), ThreadPoolExecutor(2) as pool:
+        def scan():
+            if fail_scan.is_set() and not scan_failed.is_set():
+                scan_failed.set()
+                raise sqlite3.OperationalError("database is locked")
+            return original_batches()
+
+        with (
+            patch.object(self.p, "get", side_effect=delayed_get),
+            patch.object(self.w, "_batches", side_effect=scan),
+            patch("vpslease.worker.logging.exception") as errors,
+            ThreadPoolExecutor(2) as pool,
+        ):
             worker = pool.submit(self.w.run, stop, 0.025)
             try:
                 self.assertTrue(started.wait(2))
+                fail_scan.set()
+                self.assertTrue(scan_failed.wait(2))
                 self.s.delete("spotbridge2", remove)
                 self.s.delete("spotbridge2", remove)
                 self.s.put("spotbridge2", create, request)
@@ -241,6 +257,7 @@ class Lifecycle(unittest.TestCase):
                 stop.set()
                 respond.set()
             worker.result(timeout=2)
+            errors.assert_called_once_with("Could not list leases for reconciliation")
         self.restart()
         self.ticks()
         self.assertEqual(self.s.get("spotbridge2", after_stop)["phase"], "resource_ready")

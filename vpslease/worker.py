@@ -1,6 +1,7 @@
 import fcntl
 import json
 import logging
+import sqlite3
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -110,7 +111,12 @@ class Worker:
                             job.result()
                         except Exception:
                             logging.exception("Lease reconciliation interrupted")
-                batches = self._batches()
+                try:
+                    batches = self._batches()
+                except sqlite3.OperationalError:
+                    logging.exception("Could not list leases for reconciliation")
+                    stop.wait(interval)
+                    continue
                 for key in tuple(queue):
                     if key not in batches:
                         del queue[key]
