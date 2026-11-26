@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from vpslease import catalog
-from vpslease.common import Problem, stamp, utc, validate
+from vpslease.common import Problem, load_config, stamp, utc, validate
 from vpslease.dry_run import render
 from vpslease.gce import DISCOVERY, GoogleCompute, INSTANCE
 from vpslease.server import load
@@ -172,3 +172,22 @@ class GoogleTests(unittest.TestCase):
             with self.assertRaisesRegex(Problem, "bound"):
                 svc.put("spotbridge2", str(uuid4()), other, True)
             self.assertEqual(svc.put("spotbridge2", ids[1], group, True), view)
+
+    def test_operator_template_can_render_startup_script_without_leaking_into_status(self):
+        cfg = json.loads(Path("examples/simulator.json").read_text())
+        cfg["templates"]["mvpn-exit-v1"]["startup_script_file"] = "receiver.sh"
+        ref = "sb2-v1:" + str(uuid4())
+        req = {**self.req, "purpose": "exit", "template_id": "mvpn-exit-v1", "bootstrap_ref": ref}
+        ids = [str(uuid4()), str(uuid4())]
+        with tempfile.TemporaryDirectory() as state:
+            state = Path(state)
+            script = "#!/bin/sh\necho configured receiver\n"
+            (state / "receiver.sh").write_text(script)
+            config = state / "simulator.json"
+            config.write_text(json.dumps(cfg))
+            cfg = load_config(config)
+            body = render(cfg, "spotbridge2", req, *ids)["calls"][2]["body"]
+            self.assertIn(dict(key="startup-script", value=script), body["metadata"]["items"])
+            svc = Service(state / "lease.db", cfg, None)
+            view = svc.put("spotbridge2", ids[0], req)
+            self.assertEqual(view["request"], {k: v for k, v in req.items() if k != "bootstrap_ref"})

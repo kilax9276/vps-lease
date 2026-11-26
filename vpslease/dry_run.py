@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 
 from .catalog import exact
-from .common import validate
+from .common import load_config, validate
 from .gce import DISCOVERY, GoogleCompute
 from .service import allocation_spec
 
@@ -50,7 +50,7 @@ if __name__ == "__main__":
     parser.add_argument("--request", default="examples/gce-lease.json")
     args = parser.parse_args()
     result = render(
-        json.loads(Path(args.config).read_text()),
+        load_config(args.config),
         args.owner,
         json.loads(Path(args.request).read_text()),
         "c62cf852-0d7f-4093-8d30-6a3a8a016efb",

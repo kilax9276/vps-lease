@@ -57,6 +57,18 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(view["phase"], phase, view)
         return view
 
+    def test_project_can_bound_exit_without_client_expiry(self):
+        self.cfg["projects"]["spotbridge2"]["default_ttl_seconds"] = 30
+        request = {**self.req, "purpose": "exit", "template_id": "mvpn-exit-v1"}
+        self.s.put("spotbridge2", self.key, request)
+        self.ticks()
+        self.assertEqual(self.s.get("spotbridge2", self.key)["phase"], "resource_ready")
+        self.now += timedelta(seconds=31)
+        self.ticks()
+        view = self.s.get("spotbridge2", self.key)
+        self.assertEqual(view["phase"], "deleted")
+        self.assertEqual(view["request"], request)
+
     def group(self, mode):
         keys = [uid(), uid()]
         req = dict(

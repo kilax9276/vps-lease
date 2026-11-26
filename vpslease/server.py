@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from .common import Problem, canonical
+from .common import Problem, canonical, load_config
 from .gce import ComputeTransport, GoogleCompute
 from .service import Service
 from .simulator import Simulator
@@ -16,7 +16,7 @@ from .worker import Worker
 
 
 def load(config, directory, allow_paid=False):
-    cfg = json.loads(Path(config).read_text())
+    cfg = load_config(config)
     if "tariffs_file" in cfg:
         cfg["tariffs"] = json.loads((Path(config).parent / cfg["tariffs_file"]).read_text())
     backend = cfg["provider"]

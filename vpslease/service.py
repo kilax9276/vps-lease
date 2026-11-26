@@ -26,6 +26,8 @@ def bootstrap_metadata(template, ref):
 def allocation_spec(config, policy, req, option, key, allocation):
     template = config["templates"][req["template_id"]]
     metadata = bootstrap_metadata(template, req["bootstrap_ref"]) if "bootstrap_ref" in req else {}
+    if "startup_script" in template:
+        metadata["startup-script"] = template["startup_script"]
     region = option["geo"]["region"]
     return dict(
         project=policy["project"],
@@ -149,8 +151,14 @@ class Service:
         deadline = instant(req["expires_at"]) if "expires_at" in req else None
         if deadline and not now < deadline <= latest:
             raise Problem(422, "invalid-expiry", "Expiry must be in the future within project TTL")
-        if req["purpose"] == "test" and deadline is None:
-            deadline = latest
+        if deadline is None:
+            default_ttl = policy.get("default_ttl_seconds")
+            if default_ttl is not None:
+                if type(default_ttl) is not int or not 0 < default_ttl <= policy["max_hours"] * 3600:
+                    raise ValueError("Project default_ttl_seconds must be positive and within max_hours")
+                deadline = now + timedelta(seconds=default_ttl)
+            elif req["purpose"] == "test":
+                deadline = latest
         spec = allocation_spec(self.config, policy, req, option, key, str(uuid.uuid4()))
         db.execute(
             """INSERT INTO leases(owner,id,gid,fingerprint,request,spec,phase,updated,deadline,hourly)

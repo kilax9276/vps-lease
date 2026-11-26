@@ -35,6 +35,19 @@ def digest(obj):
     return hashlib.sha256(canonical(obj).encode()).hexdigest()
 
 
+def load_config(path):
+    path = Path(path)
+    config = json.loads(path.read_text())
+    for template in config.get("templates", {}).values():
+        if "startup_script_file" in template:
+            with (path.parent / template["startup_script_file"]).open("rb") as stream:
+                content = stream.read(256 * 1024 + 1)
+            if not content or len(content) > 256 * 1024 or b"\0" in content:
+                raise ValueError("Template startup script must be UTF-8 text within the GCE metadata limit")
+            template["startup_script"] = content.decode("utf-8")
+    return config
+
+
 def identifier(value):
     try:
         u = uuid.UUID(value)
