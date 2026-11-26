@@ -1,57 +1,55 @@
 # VPS Lease
 
-VPS Lease управляет арендой одиночных и групповых Spot и обычных VM в
-Google Compute Engine. HTTP API v1 и CLI позволяют подобрать конфигурацию
-по стоимости, заказать VPS, узнать его статус и подтвердить освобождение.
-Админка показывает назначение, историю, оценку стоимости и измеренный трафик.
+[Русская версия](README.ru.md)
 
-## Как работает VPS Lease
+VPS Lease is a multi-project service for renting individual or grouped Spot and
+on-demand VMs on Google Compute Engine. The HTTP API and CLI let clients compare
+costs, order a VPS, check its status, and confirm that its resources were
+released. The dashboard shows lease purpose, history, estimated cost, and
+measured internet traffic.
 
-VPS Lease обслуживает несколько проектов. У каждого свой токен, каталог
-разрешённых конфигураций, образы, квоты, лимиты и история. Spotbridge 2.0
-использует тот же API, чтобы получить VM для выхода MVPN. Локальный симулятор
-позволяет проверить полный цикл аренды на синтетическом инвентаре.
+## How it works
+
+Each client has its own bearer token, approved catalog, image templates,
+quotas, and lease history. Spotbridge 2.0 uses the same API to obtain VMs for
+MVPN exits. A local simulator runs the full lifecycle using synthetic resources.
 
 ```mermaid
 flowchart LR
-    Clients["Проекты, CLI и Spotbridge 2.0"] --> API["HTTP API v1"]
-    API --> Ledger[("Журнал аренды SQLite")]
-    Ledger <--> Worker["Воркер аренды и сверки"]
-    Worker --> Simulator["Локальный симулятор"]
+    Clients["Projects, CLI and Spotbridge 2.0"] --> API["HTTP API v1"]
+    API --> Ledger[("SQLite lease ledger")]
+    Ledger <--> Worker["Lease worker"]
+    Worker --> Simulator["Local simulator"]
     Worker --> GCE["Google Compute Engine"]
-    Billing["Cloud Billing Catalog"] --> Rates["Снимок тарифов"]
+    Billing["Cloud Billing Catalog"] --> Rates["Tariff snapshot"]
     Rates --> API
-    Rates --> Admin["Админка"]
-    Ledger --> Admin
-    Tests[("Тестовые журналы")] --> Admin
-    Ledger --> Collector["Сборщик трафика"]
+    Rates --> Dashboard["Read-only dashboard"]
+    Ledger --> Dashboard
+    Tests[("Test ledgers")] --> Dashboard
+    Ledger --> Collector["Traffic collector"]
     Monitoring["Cloud Monitoring"] --> Collector
-    Collector --> Admin
+    Collector --> Dashboard
 ```
 
-1. Клиент выбирает регион, зону, образ, тип VM и сеть из каталога. План
-   рассчитывает CPU, RAM, диск, адреса и запрошенный исходящий трафик.
-   `lowest_cost` ранжирует варианты с сопоставимыми полными оценками.
-2. Клиент отправляет `PUT` с постоянным UUID и может добавить комментарий о
-   назначении. Сервис проверяет лимиты и сохраняет заявку в SQLite. Один и
-   тот же UUID позволяет безопасно повторить запрос после потери ответа.
-3. Воркер записывает идентификаторы операций до обращения к провайдеру.
-   `resource_ready` означает, что подтверждены VM и запрошенные внешние
-   адреса. Клиент может продолжить настройку гостя. При вытеснении Spot
-   аренда показывает `preempted`.
-4. `DELETE` или истечение срока запускают освобождение. Статус `deleted`
-   с `cleanup_pending=false` означает, что отсутствие VM и её ресурсов
-   подтверждено. История заявки и операций остаётся доступной.
+1. Choose a region, zone, image, machine type, and network from the catalog.
+   A plan estimates CPU, RAM, disk, addresses, and the requested outbound
+   traffic. The `lowest_cost` strategy ranks comparable complete estimates.
+2. Submit a `PUT` with a stable UUID and an optional comment describing the
+   lease. The API checks policy and records the request in SQLite. Retrying
+   the same body with the same UUID is safe after a lost response.
+3. The worker records operation IDs before calling the provider and reconciles
+   the outcome. `resource_ready` confirms the VM and requested public
+   addresses. The client can then configure the guest. Spot preemption
+   appears as `preempted`.
+4. A `DELETE` or lease expiry starts cleanup. `deleted` with
+   `cleanup_pending=false` confirms release of the tracked resources. The
+   request and operations remain in the lease history.
 
-Панель показывает рабочие и тестовые аренды, комментарии и операции. По
-данным Cloud Monitoring она отображает входящий и исходящий трафик. Для
-исходящего Standard Tier рассчитывается оценка с бесплатным объёмом при
-подтверждённом охвате аккаунта Google Billing. С известной ставкой и неполным
-охватом панель показывает оценку измеренного объёма по верхней ставке.
+## Run the simulator
 
-## Запуск симулятора
-
-Нужны Python 3.10+ и зависимости из `requirements.txt`. В этой рабочей копии достаточно системного `python3`. Запускайте из корня репозитория. Переменные в примере создают разные случайные учётные данные.
+Use Python 3.10 or later and install the dependencies in
+[`requirements.txt`](requirements.txt). Start the service from the repository
+root.
 
 ```bash
 export LEASE_LAB_TOKEN="$(openssl rand -hex 32)"
@@ -61,10 +59,13 @@ python3 -m vpslease.server --config examples/simulator.json --state state --port
 server_pid=$!
 ```
 
-Сервис слушает `127.0.0.1:8710`. Клиент читает `VPS_LEASE_TOKEN` и опционально `VPS_LEASE_URL`. В `state/` с режимом 0700 находятся журнал аренды и отдельный инвентарь симулятора. Сохраните оба при перезапуске. Для завершения своего процесса используйте `kill "$server_pid"`.
+The service listens on `127.0.0.1:8710`. The CLI reads `VPS_LEASE_TOKEN`
+and optionally `VPS_LEASE_URL`. Keep the SQLite ledger and simulator inventory
+in the private `state/` directory across restarts.
 
 ```bash
 lease() { python3 -m vpslease.cli "$@"; }
+lease images --purpose test
 lease catalog --country DE --architecture x86_64 --template-id ubuntu-ci-v1
 lease plan examples/plan.json
 id=$(python3 -c 'import uuid; print(uuid.uuid4())')
@@ -74,196 +75,113 @@ lease show "$id"
 lease list --limit 10
 lease release "$id"
 lease wait "$id" --until deleted
+kill "$server_pid"
 ```
 
-Для группы используйте `lease create --group "$id" examples/group.json`, затем `wait`, `show`, `release` и `wait --until deleted` с тем же флагом. В файле примера фиксированные UUID двух узлов. Для новой группы сгенерируйте новые UUID группы и каждого участника. Для восстановления после потери ответа повторите прежний запрос с теми же UUID.
+For a group, use `lease create --group "$id" examples/group.json` and add
+`--group` to the subsequent status and release commands. Generate fresh UUIDs
+for the group and each member. Keep them for retries of the same request.
 
-`wait` повторяет GET после временной ошибки API или разрыва соединения в
-пределах `--timeout`. Ошибка доступа завершает команду сразу. Для
-`--until deleted` команда требует `cleanup_pending=false` у аренды или
-каждого участника удалённой группы.
+## Use the HTTP API
 
-## API и политика аренды
+Pass the project token in the `Authorization: Bearer <token>` header. Use
+`Content-Type: application/json` for request bodies. Configure a protected
+connection for clients running on another host.
 
-Для выбора ОС сначала получите разрешённые проекту образы, затем
-выберите один `template_id` для плана или заказа.
-
-```bash
-lease images --purpose test
-lease catalog --purpose test --os debian-13 --architecture x86_64
-```
-
-`GET /v1/lease-images` принимает те же фильтры, что и каталог. Для каждого
-доступного шаблона он возвращает `template_id`, ссылку `image`, архитектуру,
-назначения и, если они заданы, `os` и `os_label`. Оператор задаёт эти метки
-в карте `templates`. Пример симулятора содержит Debian 13 и Ubuntu 24.04
-LTS. Реальный проект получает только собственные разрешённые образы.
-В панели аренды отбор по ОС доступен в разделе «Каталог и тарифы».
-
-Обработчики реализуют маршруты каталога, планов, аренд и групп из общего контракта. Схемы `LeaseCreate`, `PlanCreate`, `GroupCreate` и ответы находятся в `vpslease/contract-v1.json`. Коллекции принимают `?limit=1..100&cursor=<uuid>` и возвращают `items`, `next_cursor`. История удалённых ID входит в список. [Общий контракт](../spotbridge-coordination/CONTRACT.md)
-
-- Каталог фильтруется по стране, региону, зоне, размеру, архитектуре, минимумам vCPU и MiB RAM, образу (`image`), шаблону, сети и рынку. В создании образ фиксирует выбранный шаблон. При выборе региона сервис берёт первую разрешённую зону, при выборе зоны использует её точно.
-- План принимает разрешённые места и рынки, длительность в часах и исходящий трафик в GiB **на один узел за весь период**. По умолчанию оценка дана за час. Две строки `compute` разделяют CPU и RAM. Далее идут диск, IPv4, IPv6 и трафик. `lowest_cost` сортирует сопоставимые полные суммы. При пробелах остаётся порядок каталога, `complete=false` и причины в `candidates[].reasons`. Capacity выясняется при insert.
-- Для заказа по плану используйте `candidates[i].request` целиком. План действителен 10 минут, привязан к владельцу и размеру группы. Для группы все участники используют один план, каждый может выбрать подходящего кандидата из него. При приёме заказа проверяются квота, текущие тарифицируемые ресурсы и лимит оценки USD/час. Лимит покрывает VM, диск и адреса. Сетевой трафик зависит от использования.
-- `expires_at` задаёт окончание в RFC 3339. Для `test` по умолчанию действует `max_hours` из политики. Для `exit` и `relay` без срока аренда продолжается до освобождения или потери VM. Потеря Spot видна как `preempted`. Замена получает новый UUID по решению клиента.
-- Опциональный `default_ttl_seconds` в политике проекта задаёт срок по умолчанию для заявок без `expires_at`, в том числе `exit` и `relay`. Срок должен укладываться в `max_hours`.
-- Группа закрепляет членство и квоту одной транзакцией. В `partial` видны состояния всех узлов. Для `all_or_cleanup` отказ, потеря, истечение срока или удаление одного узла запускают очистку всей группы, в том числе после готовности. Отдельные проекты могут использовать одинаковый клиентский UUID.
-- Если Google временно не даёт прочитать состояние VM или диска, статус
-  показывает `allocating` с `error.code=observation-unavailable` и
-  `retryable=true`. Клиент повторяет GET до подтверждения состояния.
-  После восстановления наблюдения готовая VM возвращается с тем же ID,
-  если Google подтверждает её принадлежность и параметры.
-- HTTP 202 означает, что действие принято. Подтверждение завершения даёт GET с `phase=deleted` и `cleanup_pending=false`. Ошибка авторизации Google, тайм-аут и несовпадение меток/числового ID сохраняют незавершённую очистку и квоту. В журнале остаются неизменяемый intent, project/zone/name, числовые ID VM и диска, UUID `requestId` и полученные имена зональных Operation. Эфемерные адреса живут вместе с NIC. Загрузочный диск имеет отдельный intent удаления.
-- Ожидание ответа Google оставляет API доступным для PUT и DELETE. Один воркер на журнал ведёт до четырёх независимых сверок параллельно. Свободные слоты переходят к следующим шагам по очереди даже при задержке в соседнем слоте. Участники одной группы `all_or_cleanup` проходят сверку последовательно, чтобы отказ мог остановить дальнейшее выделение. Воркер сохраняет UUID и маркер отправки перед обращением к Google. Принятое освобождение сохраняется при запоздавшем ответе, а уже отправленный INSERT учитывается при очистке.
-- У каждого реального проекта разработки собственный проект GCP для OS Login. Одобренный образ должен поддерживать OS Login. Оператор выдаёт разработчику право OS Login и сетевой доступ к SSH в этом проекте. После `wait` используйте свой OS Login username, свой SSH-ключ и внешний IP из `resource.addresses`. В симуляторе используются адреса документационных диапазонов.
-- Ссылка загрузки разрешена политикой выбранного шаблона. Для `mvpn-exit-v1` это `sb2-v1:<UUID поколения>` в metadata `spotbridge-bootstrap-ref`. UUID поколения закрепляется за арендой потребителя. Клиент получает безопасную проекцию исходного запроса. Spotbridge отвечает за проверку Google identity JWT, TTL, одноразовую выдачу комплекта и отзыв. [Согласование bootstrap](../spotbridge-coordination/reviews/vps-lease.md)
-
-## Подключение другого продукта
-
-Сервис получает свой идентификатор и Bearer-токен. Оператор задаёт его
-отдельный проект GCP, доступные шаблоны и регионы, модель покупки, сетевые
-уровни, квоту, лимит в час и время аренды в политике `projects`. Для
-рабочего GCE оператор проверяет и добавляет точные сочетания в
-`verified_options` и сопоставляет для них тарифы. `lab` в
-`examples/simulator.json` показывает политику сервиса разработки.
-
-На одном узле клиент обращается к `http://127.0.0.1:8710`. На другом узле
-используйте настроенный оператором защищённый канал до Lease. Все запросы
-выполняются с `Authorization: Bearer <token проекта>`. Для JSON также
-используйте `Content-Type: application/json`.
-
-| Шаг | Запрос и результат |
+| Action | Endpoint |
 | --- | --- |
-| Выбрать вариант | `GET /v1/lease-catalog?purpose=test` возвращает каталог проекта. Экземпляры создаются по точному сочетанию места, рынка, размера, шаблона и сети. |
-| Узнать цену | `POST /v1/lease-plans` с `examples/plan.json` возвращает параметры из `candidates[].request`, строки оценки и итог. |
-| Получить VPS | Сохраните новый UUID и тело запроса. Отправьте `PUT /v1/leases/<uuid>` с выбранным `request` или телом формата `examples/lease.json`. При потере ответа повторите тот же PUT. |
-| Дождаться готовности | Опрашивайте `GET /v1/leases/<uuid>` до `resource_ready`. Берите IP и ID из `resource`. Вход в утверждённые образы разработки через OS Login. |
-| Вернуть VPS | Отправьте `DELETE /v1/leases/<uuid>` при завершении работы или при отказе, включая неясный результат PUT. Опрашивайте GET до `deleted` с `cleanup_pending=false`. Удаление можно повторить. |
+| List approved operating systems and image templates | `GET /v1/lease-images` |
+| Filter available configurations | `GET /v1/lease-catalog` |
+| Compare estimated costs | `POST /v1/lease-plans` |
+| Order, inspect, or release a VM | `PUT`, `GET`, or `DELETE /v1/leases/<uuid>` |
+| Order, inspect, or release a group | `PUT`, `GET`, or `DELETE /v1/lease-groups/<uuid>` |
+| List active and historical records | `GET /v1/leases` or `GET /v1/lease-groups` |
 
-В `comment` можно указать цель аренды или номер задачи. Сохраните точный
-текст длиной от 1 до 500 символов вместе с UUID. Он возвращается в
-`request.comment` и отображается в админке, включая историю после удаления.
-В группе комментарий задаётся для каждого узла. Комментарий виден
-администраторам аренды.
+The catalog filters by location, CPU and memory, architecture, approved
+image, purchase model, IP family, and network tier. Spot and on-demand
+(`standard`) are purchase models. Standard Tier and Premium Tier are
+separate network settings and are subject to project policy.
 
-Если у VPS есть ожидаемое время окончания, передайте `expires_at` в UTC.
-Для `test` без срока действует TTL по политике проекта. Для группы
-используйте `/v1/lease-groups/<uuid>` и отдельные UUID узлов по примеру
-`examples/group.json`. Удалённая аренда хранится в журнале и видна в
-админке. Для следующей VM или группы используйте новый UUID.
+A plan estimates the requested duration and outbound GiB **per node**. Use
+the selected `candidates[].request` to order. Plans expire after 10 minutes.
+Every new request must pass the project's quota and hourly resource budget.
+An optional `comment` of up to 500 characters records why the VPS was rented.
 
-## Google adapter и цены
+Use `expires_at` in RFC 3339 to set a deadline, or configure
+`default_ttl_seconds` for a project. Groups can keep successful members
+(`partial`) or release the whole group if any member fails
+(`all_or_cleanup`). Poll after a `202` response until the target state is
+confirmed. A transient provider error can leave cleanup pending.
 
-`python3 -m vpslease.dry_run` воспроизводит сверку project number через Resource Manager, проверку подсети, insert VM и два DELETE через офлайн-транспорт с фиксированными UUID. Флаги `--config`, `--owner` и `--request` меняют выбор. Методы, пути, параметры, типы полей и enum взяты из Compute v1 Discovery ревизии `20261106`. Хеш исходного документа сохранён в `vpslease/compute-v1.json`. Для проверки сохранённого оригинала выполните `python3 tools/snapshot_discovery.py compute.discovery.json | cmp - vpslease/compute-v1.json`. [Google Discovery](https://www.googleapis.com/discovery/v1/apis/compute/v1/rest) · [instances.insert](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/insert) · [instances.delete](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/delete)
+See the [API schemas](vpslease/contract-v1.json) and
+[example requests](examples/).
 
-`python3 -m vpslease.preflight --config stand.json --owner lab --request request.json`
-проверяет точный вариант из стендового каталога через GET Google API. Команда
-использует `LEASE_GOOGLE_TOKEN_FILE` и работает с `allow_paid=false`.
-Она сверяет номер проекта, подсеть, параметры машины и готовый образ,
-проверяет размер загрузочного диска и сравнивает сохранённую почасовую
-оценку с лимитом проекта. Тариф с пробелами даёт `within_policy=null`.
-Архитектуры машины и образа сверяются с профилем. Если Google не указал
-архитектуру, соответствующее поле отчёта содержит `null`.
-Наличие ёмкости проверяется при пробной аренде. [Machine Types](https://docs.cloud.google.com/compute/docs/reference/rest/v1/machineTypes/get) · [Images](https://docs.cloud.google.com/compute/docs/reference/rest/v1/images/get) · [Image Families](https://docs.cloud.google.com/compute/docs/reference/rest/v1/images/getFromFamily)
+## Google Compute Engine
 
-После неоднозначного ответа адаптер ищет зональную операцию по UUID и сверяет цель. Для insert он также читает VM с сохранённым именем. При длительном простое, когда и операция, и VM уже недоступны и прошёл гарантированный час хранения операций, состояние остаётся неопределённым до сверки оператором. Для удаления выполняется проверка инвентаря с привязкой к меткам и числовому ID. Стенд предполагает эксклюзивное управление именами VM и дисков службой аренды. [Хранение операций Compute](https://docs.cloud.google.com/compute/docs/instances/viewing-compute-operations)
+The [sample GCE configuration](examples/gce-stand.json) starts with paid
+operations disabled. The operator sets the project ID and number, approved
+subnets, images, exact `verified_options`, quotas, and tariff mappings.
+Running the real API requires both `allow_paid=true` in the configuration
+and `--allow-paid` on startup. The requesting project must also be allowed
+to allocate paid resources. Keep the GCE ledger in a separate state directory.
 
-`examples/gce-stand.json` задаёт стенд с платным режимом, выключенным по умолчанию. После согласования проекта оператор подставляет project ID и достоверный project number, подсети, проверенные сочетания `verified_options`, разрешённые образы, service account приёмника, бюджет и действующие тарифы. Для экземпляров Spotbridge нужен подготовленный образ с адресом и CA его сервиса. Контроллеру нужны resourcemanager.projects.get, чтение подсети, VM, дисков и зональных операций, создание VM с диском и эфемерным адресом, удаление своих ресурсов и право привязки утверждённого VM service account. Образы, сеть, IAM, OS Login и доступ оператора предоставляются стендом заранее.
+Use `python3 -m vpslease.preflight --config stand.json --owner lab --request request.json`
+to confirm project, subnet, machine, image, boot disk fit, and price from a
+saved snapshot. It uses Google API reads and accepts configurations with paid
+operations disabled. Capacity is determined at allocation time. Use
+`python3 -m vpslease.dry_run` to validate the operation shapes offline.
 
-Для стандартного образа оператор может указать `startup_script_file` в доверенном шаблоне. Путь разрешается относительно файла конфигурации, абсолютный путь тоже допустим. Содержимое загружается при запуске, фиксируется в intent и передаётся в metadata `startup-script`. Для получения закрытого комплекта приёмник использует отдельный bootstrap-канал.
+The Google adapter uses `LEASE_GOOGLE_TOKEN_FILE` to read a refreshed,
+short-lived OAuth credential. The operator maps Billing Catalog SKUs to
+the components of each approved option. The pricing snapshot applies to
+plans, orders, and the dashboard without restarting the API. Missing or
+stale mandatory prices block new orders. Existing leases can still be
+inspected and released.
 
-HTTP-сервис выбирает GCE только с профилем `provider=gce`, `allow_paid=true` в конфиге и флагом `--allow-paid`. Новая аренда также требует `allow_paid=true` у потребителя. Путь `LEASE_GOOGLE_TOKEN_FILE` указывает на закрытый файл с обновляемым короткоживущим OAuth access token. Для GCE используйте отдельный каталог состояния. Процесс слушает loopback. Для удалённого клиента нужен защищённый канал до него.
+The worker stores the project, zone, resource names, provider IDs, and
+operation UUIDs for reconciliation. After an ambiguous response it verifies
+the operation and resource ownership before proceeding. The VM's ephemeral
+addresses are released with its network interface. The boot disk is
+confirmed separately.
 
-В симуляторе тариф синтетический. Для GCE используются ставки в USD с источником и `observed_at` для каждого компонента точного варианта. Оператор может задать `tariffs` в конфиге или `tariffs_file` относительно конфига. Истёкший `price_max_age_seconds` убирает сумму из расчёта. План, новая аренда и админка читают один снимок на запрос. Новые тарифы вступают в силу без перезапуска API. При отсутствии настроенной фиксированной ставки Billing сборщик сохраняет предыдущий файл с его исходным временем наблюдения. Если файл недоступен, повреждён или ставка устарела, оценка показывает неизвестные суммы. При неизвестной обязательной ставке PUT возвращает повторяемый `503 tariff-unavailable`. Повторите тот же UUID и запрос после обновления цены. При известной ставке выше лимита PUT возвращает `409 budget`. Состояние и удаление уже учтённых VM доступны при сбое тарифов. Для нулевого объёма компонента сумма равна нулю.
+## Dashboard and traffic
 
-`python3 -m vpslease.billing private/sku-bindings.json private/tariffs.json` читает страницы Google Cloud Billing Catalog и атомарно записывает снимок. Вход — массив объектов с точным `option` из каталога без `capacity` и таблицей `components`. Ключи компонентов — `cpu`, `ram`, `pd`, `ipv4`, `ipv6`, `egress`. Для каждого оператор задаёт действующий `sku`, `usage_type`, `billing_unit` и `estimate_units_per_billing_unit`. Например, для тарифа vCPU-час в единицах `h` коэффициент равен 1. Нужно проверить соответствие SKU машине, модели покупки, диску и направлению трафика. Сборщик проверяет регион, единицы и USD. Для ступенчатого тарифа явное `tier_policy: "upper_bound"` оценивает весь объём по максимальной ставке и отмечает это в источнике оценки. Без этой политики цена ступенчатого SKU остаётся неизвестной. Отсутствующие SKU и несопоставимые ставки также остаются неизвестными. Кредиты и договорные скидки учитывает оператор. [Google Billing Catalog](https://docs.cloud.google.com/billing/docs/reference/rest/v1/services.skus/list)
+The read-only dashboard shows active leases, groups, test ledgers, and
+completed operations. It includes the request comment, selected image,
+archive size when known, and the estimate saved at order time. The sample
+systemd unit reads the working ledger and any test ledgers listed via
+`--test-ledger`.
 
-Потеря сопоставления `egress` оставляет цену исходящего трафика неизвестной
-и позволяет обновить все успешно считанные фиксированные ставки.
-Для исходящего интернет-трафика с IPv4 Standard Tier из Франкфурта
-применяется SKU `8265-4060-68AD`. Панель показывает его верхнюю ставку за
-GiB отдельно от почасовой оценки VM. [Список SKU Standard Tier](https://cloud.google.com/skus/sku-groups/network-standard-egress)
+For GCE, the collector records measured inbound and outbound internet
+bytes using Cloud Monitoring. Incoming bytes, including archive and update
+downloads, are shown as statistics. Standard Tier outbound estimates apply
+monthly billing tiers when the configured Google Billing pool covers the
+account's relevant traffic. When coverage is incomplete, the dashboard can
+show an estimate for the measured outbound volume at the upper tariff
+rate before any free allowance. Missing measurements or prices stay
+unknown. See the [Russian operations guide](README.ru.md#google-adapter-и-цены)
+for configuration and deployment details.
 
-На 62 drop-in `deploy/vps-lease-prices-no-restart.conf` в
-`/etc/systemd/system/vps-lease-prices.service.d/no-api-restart.conf`
-убирает прежний перезапуск Lease после обновления файла.
-
-### Интернет-трафик
-
-План включает VM, диск, IP и заданный объём исходящего интернет-трафика
-по верхней ставке. Входящий трафик Google бесплатен. Загрузка архива и
-необходимых обновлений отражается в статистике входящих байтов. Известный
-размер стартового архива также виден в деталях VM. Плановые оценки
-сохраняются при заказе и доступны после освобождения. [Тарифы сети Google](https://cloud.google.com/vpc/network-pricing)
-
-`python3 -m vpslease.traffic --config /etc/vps-lease/production.json --state /var/lib/vps-lease`
-считывает `vm_flow/ingress_bytes_count` и `vm_flow/egress_bytes_count`
-из Cloud Monitoring и атомарно записывает месячный снимок `traffic/YYYY-MM.json`.
-Требуется `monitoring.timeSeries.list` в проектах зарегистрированных VM.
-После HTTP 403 сборщик пропускает остальные запросы к этому проекту в
-текущем запуске и продолжает сбор для других проектов.
-Сборщик использует числовые ID VM из журнала Lease и учитывает интернет-трафик
-без заголовков с задержкой в несколько минут. Итоговый замер освобождённой
-VM используется повторно до конца месяца. `--month YYYY-MM` запрашивает
-метрики заново. Таймер `deploy/vps-lease-traffic.timer`
-запускает сбор раз в 15 минут. [Метрики Cloud Monitoring](https://docs.cloud.google.com/monitoring/api/metrics_gcp_i_o#:~:text=vm_flow%2Fegress_bytes_count)
-
-Панель показывает входящий и исходящий объём отдельно. Сборщик рассчитывает
-цену исходящего Standard Tier по месячным ступеням с единым бесплатным
-объёмом 200 GiB на аккаунт. Задайте `traffic_billing_pools` как объект с
-одной записью на аккаунт. Каждая запись содержит список GCP ID `projects`.
-`complete: true` означает, что в охват входят все Standard Tier VM такого
-аккаунта. При неполном охвате, пропущенных измерениях или несопоставимых
-тарифах панель показывает оценку измеренного исходящего по верхней ставке
-без учёта бесплатного объёма, если есть измерение и свежий тариф. Для суммы
-по проекту или всем проектам нужны измерения и ставки для каждой аренды
-в сводке. Месяц считается по тихоокеанскому времени Google Billing.
-[Ступени тарифа](https://cloud.google.com/vpc/network-pricing#standard-pricing) · [Границы месяца](https://docs.cloud.google.com/billing/docs/how-to/pricing-table)
-
-## Вход в панели на 62
-
-Откройте панель из сети, чей публичный IPv4 есть в списке Spotbridge v1,
-и войдите под общей учётной записью HTTP Basic для админок на 62. Обе панели
-работают в режиме просмотра. [VPS Lease](https://62.146.176.207:9443/lease-admin/)
-· [Spotbridge 2.0](https://62.146.176.207:9443/spotbridge2/)
-
-Служба `deploy/vps-lease-admin.service` читает рабочий журнал и слушает
-`127.0.0.1:8722`. Скопируйте `deploy/vps-lease-admin-public.nginx.conf` в
-`/etc/nginx/spotbridge-admin-public.d/lease.conf`. Общий HTTPS server
-проверяет фактический адрес TCP-клиента по списку из
-`/etc/spotbridge/web-access.json` и требует HTTP Basic. Nginx отправляет
-локальной службе её собственный токен из закрытого файла
-`/etc/nginx/service-admin-secrets/lease.conf`. Токен совпадает со значением
-`VPS_LEASE_ADMIN_PROXY_TOKEN` в `/etc/vps-lease/admin.env`.
-
-В разделе «Аренды» показаны записи рабочего журнала и отдельных тестовых
-журналов, заданных в `--test-ledger`. Параметр принимает абсолютный путь
-или шаблон SQLite-файлов и допускает несколько значений. Панель читает
-их напрямую на 62. Тестовые аренды имеют собственную таблицу и не входят
-в рабочие квоты и сводку трафика.
-
-Старый SSH-путь отвечает перенаправлением на HTTPS. MVPN использует HTTPS
-на 62 для ссылок на обе панели.
-
-## Проверки
+## Checks
 
 ```bash
-python3 -m unittest discover -v
+python3 -m unittest discover -q
 python3 -m vpslease.dry_run
-python3 ../spotbridge-coordination/check_contract.py
-python3 tools/spotbridge_smoke.py --peer /var/www/spotbridge2
 ```
 
-Команда `spotbridge_smoke.py` запускает оба HTTP-сервиса с временными базами и проверяет аренду до `bootstrapping` и освобождение на обоих рынках. Отдельный тест `/var/www/spotbridge2/tests/run-network-lab` проводит пакеты MVPN через изолированные сетевые пространства. Результаты и границы покрытия приведены в [STATUS.md](STATUS.md).
-Для проверки совместного восстановления добавьте флаг `--observation-outage`.
-Команда вызывает сбой чтения инвентаря симулятора при уже известной VM и
-проверяет сохранение поколения, повторную проверку той же VM и её удаление.
-Флаг `--cleanup-denied` проверяет сохранение VM и диска при отказе
-провайдера удалять их, передачу ошибки в Spotbridge и освобождение
-ресурсов после восстановления доступа. Для него нужен Spotbridge
-с обработкой ошибок освобождения из `6f7dc06`.
-Флаг `--purpose-comment` требует Spotbridge с поддержкой `ExitCreate.comment`.
-Он проверяет неизменяемость назначения, сохранение в Lease API и
-истории админки после освобождения и отсутствие текста в metadata VM.
+The repository includes simulated lifecycle tests for retries, expiry,
+partial groups, preemption, and verified cleanup. The optional shared
+contract and Spotbridge integration checks require the corresponding
+local repositories. See [integration checks in Russian](README.ru.md#проверки)
+and the [development log](STATUS.md).
 
-На 62 команда `sudo unshare --net -- python3 -B -m tests.admin_https_stand` проверяет наследование IP-допуска и HTTP Basic общим HTTPS server. Она запускает Nginx и симулятор аренды внутри отдельного сетевого пространства.
+## License and contact
+
+Copyright © 2026 Kolobov Aleksei. VPS Lease is distributed under the MIT
+License. [LICENSE](LICENSE)
+
+[Telegram @kilax9276](https://t.me/kilax9276) · [kilax123@gmail.com](mailto:kilax123@gmail.com)
+
+Keep runtime environment files, cloud credentials, private SSH keys, and
+SQLite state outside the Git repository. The example configurations use
+placeholders and synthetic data.
