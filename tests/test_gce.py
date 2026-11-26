@@ -183,7 +183,10 @@ class GoogleTests(unittest.TestCase):
             key = str(uuid4())
             svc.put("lab", key, self.req)
             worker = Worker(svc)
-            for _ in range(10):
+            worker.tick()
+            self.assertEqual([op["operationType"] for op in transport.operations.values()], ["insert"])
+            self.assertEqual(svc.get("lab", key)["phase"], "allocating")
+            for _ in range(9):
                 worker.tick()
             result = svc.get("lab", key)
             validate("LeaseStatus", result)
@@ -220,8 +223,7 @@ class GoogleTests(unittest.TestCase):
             svc.delete("lab", key)
             transport.read_failure = None
             transport.denied = True
-            for _ in range(4):
-                worker.tick()
+            worker.tick()
             self.assertEqual(svc.get("lab", key)["error"]["code"], "google-403")
             transport.denied = False
             for _ in range(12):

@@ -88,7 +88,7 @@ class Lifecycle(unittest.TestCase):
             views = list(pool.map(lambda _: self.put(), range(16)))
         self.assertTrue(all(v == views[0] for v in views))
         self.p.fault(self.spec(), "timeout")
-        self.ticks(3)
+        self.w.tick()
         self.restart()
         self.ticks()
         view = self.phase("resource_ready")
@@ -100,12 +100,18 @@ class Lifecycle(unittest.TestCase):
 
     def test_delete_during_provider_submit_preserves_operation_and_serializes_workers(self):
         self.put()
-        self.ticks(2)
         calls = []
         requested, respond = threading.Event(), threading.Event()
         original = self.p.submit
 
         def delayed_submit(spec, action, request_id):
+            with transaction(self.s.path, False) as db:
+                evidence = db.execute(
+                    "SELECT state,started FROM operations JOIN dispatches USING(request_id) WHERE request_id=?",
+                    (request_id,),
+                ).fetchone()
+            self.assertEqual(evidence["state"], "sending")
+            self.assertTrue(evidence["started"])
             calls.append((action, request_id))
             requested.set()
             self.assertTrue(respond.wait(6))
@@ -139,7 +145,7 @@ class Lifecycle(unittest.TestCase):
         self.put()
         spec = self.spec()
         self.p.fault(spec, "timeout")
-        self.ticks(3)
+        self.w.tick()
         self.assertIsNone(self.p.get(spec, "instances"))
         self.s.delete("lab", self.key)
         self.restart()

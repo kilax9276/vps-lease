@@ -41,6 +41,9 @@ class Worker:
                     self.service.change(db, row, "deleting", when)
                     self.service.cascade(db, row, when)
                     continue
+                if row["phase"] == "requested":
+                    self.service.change(db, row, "allocating", when)
+                    row = self.service._row(db, owner, key)
                 spec = json.loads(row["spec"])
                 try:
                     self._step(db, row, spec, when)
@@ -80,12 +83,12 @@ class Worker:
             db.execute("BEGIN IMMEDIATE")
 
     def _advance(self, db, spec, op):
-        # Commit a sending marker one pass BEFORE crossing the provider boundary.
         rid = op["request_id"]
         if op["state"] == "planned":
             db.execute("INSERT OR REPLACE INTO dispatches VALUES(?,?)", (rid, stamp(self.service.now())))
             db.execute("UPDATE operations SET state='sending' WHERE request_id=?", (rid,))
-        elif op["state"] == "sending":
+        if op["state"] in ("planned", "sending"):
+            # _provider_call commits the sending marker even on the first attempt.
             name = self._provider_call(db, self.provider.find_operation, spec, op["action"], rid)
             if name is None:
                 if op["action"] == "insert":
@@ -153,9 +156,6 @@ class Worker:
         if phase in ("failed", "preempted"):
             return
         insert = self._operation(db, row, "insert")
-        if phase == "requested":
-            change(db, row, "allocating", when)
-            return
         if phase == "deleting" and insert["state"] == "planned":
             # No submit can have run before the sending marker committed.
             change(db, row, "deleted", when)
