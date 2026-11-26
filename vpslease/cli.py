@@ -1,8 +1,10 @@
 import argparse
 import json
+import math
 import os
 import sys
 import time
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -13,6 +15,25 @@ from .common import identifier, Problem
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
+
+
+def retryable_status(status, data):
+    if status not in (429, 500, 502, 503, 504):
+        return False
+    try:
+        error = json.loads(data)
+    except ValueError:
+        error = None
+    if isinstance(error, dict) and "retryable" in error:
+        return error["retryable"] is True
+    return status in (429, 502, 503, 504)
+
+
+def released(view, group):
+    if view["phase"] != "deleted":
+        return False
+    members = view["members"] if group else (view,)
+    return all(member["phase"] == "deleted" and member.get("cleanup_pending") is False for member in members)
 
 
 def main():
@@ -51,6 +72,9 @@ def main():
             p.add_argument("--cursor")
             p.add_argument("--limit", type=int)
     args = parser.parse_args()
+    waiting = args.cmd == "wait"
+    if waiting and (not math.isfinite(args.timeout) or args.timeout <= 0):
+        parser.error("--timeout must be a positive number of seconds")
     token = os.environ.get("VPS_LEASE_TOKEN")
     host = urlsplit(args.url)
     if not token or not (
@@ -77,30 +101,37 @@ def main():
     )
     opener = build_opener(NoRedirect())
     end = time.monotonic() + getattr(args, "timeout", 10)
-    while True:
+    last = "No status received"
+    while (remaining := end - time.monotonic()) > 0:
         try:
-            with opener.open(req, timeout=max(0.1, min(10, end - time.monotonic()))) as response:
+            with opener.open(req, timeout=min(10, remaining)) as response:
                 view = json.load(response)
         except HTTPError as exc:
-            sys.exit(exc.read().decode())
-        except (URLError, TimeoutError) as exc:
-            sys.exit(str(exc))
-        if args.cmd != "wait" or view["phase"] in (
-            ("ready", "resource_ready") if args.until == "ready" else ("deleted",)
-        ):
-            break
-        if args.until == "ready" and view["phase"] in (
-            "partial",
-            "failed",
-            "preempted",
-            "deleting",
-            "deleted",
-        ):
-            sys.exit(json.dumps(view))
-        if time.monotonic() >= end:
-            sys.exit("Wait timed out: " + json.dumps(view))
-        time.sleep(0.25)
-    print(json.dumps(view, indent=2))
+            with exc:
+                try:
+                    last = exc.read().decode(errors="replace") or f"HTTP {exc.code}"
+                except (ConnectionError, TimeoutError, IncompleteRead):
+                    last = f"HTTP {exc.code} with an incomplete response"
+            if not waiting or not retryable_status(exc.code, last):
+                sys.exit(last)
+        except (URLError, ConnectionError, TimeoutError, IncompleteRead) as exc:
+            last = str(exc)
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            if not waiting or not isinstance(cause, (ConnectionError, TimeoutError, IncompleteRead)):
+                sys.exit(last)
+        else:
+            if not waiting or (
+                args.until == "ready" and view["phase"] in ("ready", "resource_ready")
+            ) or (
+                args.until == "deleted" and released(view, args.group)
+            ):
+                print(json.dumps(view, indent=2))
+                return
+            last = json.dumps(view)
+            if args.until == "ready" and view["phase"] in ("partial", "failed", "preempted", "deleting", "deleted"):
+                sys.exit(last)
+        time.sleep(min(0.25, max(0, end - time.monotonic())))
+    sys.exit("Wait timed out: " + last)
 
 
 if __name__ == "__main__":

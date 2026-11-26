@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from vpslease.common import validate
+from vpslease.common import Problem, validate
 from vpslease.db import transaction
 from vpslease.provider import ProviderError
 from vpslease.server import Handler, load
@@ -106,6 +106,25 @@ class HTTP(unittest.TestCase):
         self.cli("release", "--group", gid)
         result = self.cli("wait", "--group", gid, "--until", "deleted")
         self.assertTrue(all(m["phase"] == "deleted" for m in result["members"]))
+
+    def test_cli_wait_retries_status_and_requires_cleanup_confirmation(self):
+        key = str(uuid4())
+        path = "/v1/leases/" + key
+        seen = []
+        original = Handler.dispatch
+
+        def dispatch(handler):
+            if handler.command != "GET" or handler.path != path:
+                return original(handler)
+            seen.append(handler.path)
+            if len(seen) == 1:
+                raise Problem(503, "storage-unavailable", "Journal temporarily busy", True)
+            return 200, {"lease_id": key, "phase": "deleted", "cleanup_pending": len(seen) == 2}
+
+        with patch.object(Handler, "dispatch", dispatch):
+            status = self.cli("wait", key, "--until", "deleted", "--timeout", "4")
+        self.assertEqual(seen, [path] * 3)
+        self.assertEqual(status, {"lease_id": key, "phase": "deleted", "cleanup_pending": False})
 
     def wait_for(self, path, token, phase):
         deadline = time.monotonic() + 5
