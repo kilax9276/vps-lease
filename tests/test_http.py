@@ -166,3 +166,38 @@ class HTTP(unittest.TestCase):
             self.assertIsNone(self.service.provider.get(spec, kind))
         self.assertEqual(self.request("GET", base + key, "lab-test")[1]["phase"], "resource_ready")
         self.assertEqual(self.request("PUT", base + next_key, token, req)[0], 202)
+
+    def test_temporary_tariff_failure_leaves_no_single_or_group_resources(self):
+        price = self.service.config["machines"]["e2-micro"]
+        original = price["cpu_hour"]
+        price["cpu_hour"] = None
+        order = json.loads(Path("examples/lease.json").read_text())
+        single = "/v1/leases/" + str(uuid4())
+        group = "/v1/lease-groups/" + str(uuid4())
+        first, second = str(uuid4()), str(uuid4())
+        members = dict(mode="all_or_cleanup", members=[
+            dict(lease_id=first, request={**order, "machine_type": "e2-small"}),
+            dict(lease_id=second, request=order),
+        ])
+        for path, body in ((single, order), (group, members)):
+            status, error = self.request("PUT", path, body=body)
+            self.assertEqual(status, 503, error)
+            self.assertEqual(error["code"], "tariff-unavailable")
+            self.assertTrue(error["retryable"])
+            validate("Error", error)
+        for path in (single, group, "/v1/leases/" + first, "/v1/leases/" + second):
+            self.assertEqual(self.request("GET", path)[0], 404)
+        self.assertEqual(self.request("GET", "/v1/leases")[1]["items"], [])
+        with transaction(self.service.path, False) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM operations").fetchone()[0], 0)
+
+        price["cpu_hour"] = original
+        self.assertEqual(self.request("PUT", single, body=order)[0], 202)
+        self.assertEqual(self.request("PUT", group, body=members)[0], 202)
+        self.wait_for(single, "lab-test", "resource_ready")
+        self.assertIn(self.request("DELETE", single)[0], (200, 202))
+        self.assertIn(self.request("DELETE", group)[0], (200, 202))
+        self.wait_for(single, "lab-test", "deleted")
+        self.wait_for("/v1/leases/" + first, "lab-test", "deleted")
+        self.wait_for("/v1/leases/" + second, "lab-test", "deleted")
+        self.assertEqual(self.request("GET", group)[1]["phase"], "deleted")

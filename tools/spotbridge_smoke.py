@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -51,20 +51,31 @@ def wait(read, predicate, processes):
     raise TimeoutError("Stand did not reach the expected phase")
 
 
-def inventory_fault(state, lease_id, enabled):
-    with sqlite3.connect(state / "leases.sqlite") as db:
+def lease_spec(state, lease_id):
+    with closing(sqlite3.connect(state / "leases.sqlite")) as db:
         (spec,) = db.execute(
             "SELECT spec FROM leases WHERE owner=? AND id=?", ("spotbridge2", lease_id)
         ).fetchone()
-    allocation = json.loads(spec)["allocation"]
-    with sqlite3.connect(state / "simulator.sqlite") as db:
+    return json.loads(spec)
+
+
+def provider_fault(state, spec, event, enabled):
+    with closing(sqlite3.connect(state / "simulator.sqlite")) as db, db:
         if enabled:
-            db.execute("INSERT INTO faults VALUES(?,?)", (allocation, "inventory-unavailable"))
+            db.execute("INSERT INTO faults VALUES(?,?)", (spec["allocation"], event))
         else:
-            db.execute("DELETE FROM faults WHERE allocation=? AND event=?", (allocation, "inventory-unavailable"))
+            db.execute("DELETE FROM faults WHERE allocation=? AND event=?", (spec["allocation"], event))
 
 
-def run(peer, check_observation=False):
+def resource_kinds(state, spec):
+    with closing(sqlite3.connect(state / "simulator.sqlite")) as db:
+        return {row[0] for row in db.execute(
+            "SELECT kind FROM inventory WHERE project=? AND zone=? AND name=?",
+            (spec["project"], spec["zone"], spec["name"]),
+        )}
+
+
+def run(peer, check_observation=False, check_cleanup=False):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         temp = Path(tmp)
         lease_port, exit_port = port(), port()
@@ -138,21 +149,37 @@ def run(peer, check_observation=False):
             lease_path = "/v1/leases/" + view["lease_id"]
             lease = request(lease_url, lease_path, sb)
             assert lease["phase"] == "resource_ready" and "bootstrap_ref" not in lease["request"]
+            if check_observation or check_cleanup:
+                spec = lease_spec(lease_state, view["lease_id"])
             if check_observation:
-                inventory_fault(lease_state, view["lease_id"], True)
+                provider_fault(lease_state, spec, "inventory-unavailable", True)
                 paused = wait(
                     get, lambda v: v.get("error", {}).get("code") == "observation-unavailable", processes
                 )
                 assert paused["phase"] == "bootstrapping" and paused["generation"] == view["generation"]
                 assert paused["lease_id"] == view["lease_id"] and paused["error"]["retryable"]
-                inventory_fault(lease_state, view["lease_id"], False)
+                provider_fault(lease_state, spec, "inventory-unavailable", False)
                 recovered = wait(get, lambda v: "error" not in v, processes)
                 assert recovered["phase"] == "bootstrapping" and recovered["lease_id"] == view["lease_id"]
                 renewed = request(lease_url, lease_path, sb)
                 assert renewed["phase"] == "resource_ready" and renewed["resource"] == lease["resource"]
                 print(f"{market}: temporary inventory failure preserved the same generation and VM")
+            if check_cleanup:
+                provider_fault(lease_state, spec, "forbidden", True)
             request(exit_url, path, mvpn, "DELETE")
-            wait(get, lambda v: v["phase"] == "deleted" and not v["cleanup_pending"], processes)
+            if check_cleanup:
+                denied = wait(get, lambda v: v.get("error", {}).get("code") == "forbidden", processes)
+                assert denied["phase"] == "releasing" and denied["cleanup_pending"]
+                assert denied["lease_id"] == view["lease_id"] and denied["error"]["retryable"]
+                pending = request(lease_url, lease_path, sb)
+                assert pending["phase"] == "deleting" and pending["cleanup_pending"]
+                assert pending["error"]["code"] == "forbidden"
+                assert resource_kinds(lease_state, spec) == {"instances", "disks"}
+                provider_fault(lease_state, spec, "forbidden", False)
+                print(f"{market}: provider denial visible until the same lease can be released")
+            final = wait(get, lambda v: v["phase"] == "deleted" and not v["cleanup_pending"], processes)
+            if check_cleanup:
+                assert "error" not in final and not resource_kinds(lease_state, spec)
             lease = request(lease_url, lease_path, sb)
             assert lease["phase"] == "deleted" and not lease["cleanup_pending"]
             print(f"{market}: exit bootstrapping, lease resource_ready, both deleted")
@@ -163,5 +190,7 @@ if __name__ == "__main__":
     parser.add_argument("--peer", type=Path, default=Path("/var/www/spotbridge2"))
     parser.add_argument("--observation-outage", action="store_true",
                         help="Exercise recovery from a simulated Compute inventory outage")
+    parser.add_argument("--cleanup-denied", action="store_true",
+                        help="Exercise confirmed release after a simulated provider denial")
     args = parser.parse_args()
-    run(args.peer.resolve(), args.observation_outage)
+    run(args.peer.resolve(), args.observation_outage, args.cleanup_denied)

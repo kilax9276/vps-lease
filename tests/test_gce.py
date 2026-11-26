@@ -155,6 +155,15 @@ class GoogleTests(unittest.TestCase):
 
             target.write_text('{"rates":')
             self.assertFalse(svc.plan("lab", plan_request)["complete"])
+            waiting = str(uuid4())
+            with self.assertRaises(Problem) as error:
+                svc.put("lab", waiting, self.req)
+            self.assertEqual(error.exception.status, 503)
+            self.assertEqual(error.exception.body["code"], "tariff-unavailable")
+            self.assertTrue(error.exception.body["retryable"])
+            with self.assertRaises(Problem) as missing:
+                svc.get("lab", waiting)
+            self.assertEqual(missing.exception.status, 404)
             overview = admin.overview(config, state)
             self.assertEqual(overview["totals"]["leases"], 1)
             self.assertIsNone(overview["options"][0]["hourly_usd"])

@@ -157,8 +157,10 @@ class Service:
                 charges = catalog.estimates(pricing, option, 1, None, now)
                 fixed = [charge for charge in charges if charge["item"] != "traffic"]
                 rate = catalog.total(fixed)
-                if rate is None or hourly + rate > Decimal(policy["max_hourly_usd"]):
-                    raise Problem(409, "budget", "Hourly resource estimate exceeds policy or is unknown")
+                if rate is None:
+                    raise Problem(503, "tariff-unavailable", "A required hourly tariff is unavailable", True)
+                if hourly + rate > Decimal(policy["max_hourly_usd"]):
+                    raise Problem(409, "budget", "Hourly resource estimate exceeds policy")
                 hourly += rate
                 estimate = dict(hourly=fixed, image_transfer=prices.image_transfer(self.config, option, now))
                 self._reserve(db, owner, key, obj_id if group else None, req, option, rate, estimate, policy, now)
