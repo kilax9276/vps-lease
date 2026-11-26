@@ -37,6 +37,17 @@
         <div><dt>Группы в журнале</dt><dd id="metric-groups">—</dd></div>
       </dl>
 
+      <section class="panel" id="traffic-summary" aria-labelledby="traffic-title" hidden>
+        <div class="section-heading"><h2 id="traffic-title">Интернет-трафик VPS Lease</h2><span id="traffic-month" class="muted"></span></div>
+        <dl class="metrics">
+          <div><dt>Входящий</dt><dd id="traffic-in">—</dd></div>
+          <div><dt>Исходящий</dt><dd id="traffic-out">—</dd></div>
+          <div><dt>Оценка исходящего</dt><dd id="traffic-cost">—</dd></div>
+        </dl>
+        <p class="section-note">Объёмы для VM из журнала Lease. Денежная оценка доступна при подтверждённом охвате аккаунта Google Billing.</p>
+        <p class="section-note" id="traffic-observed"></p>
+      </section>
+
       <section class="panel" id="leases" aria-labelledby="leases-title">
         <div class="section-heading"><h2 id="leases-title">Аренды</h2><span id="leases-count" class="muted"></span></div>
         <div class="table-scroll"><table>

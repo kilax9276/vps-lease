@@ -92,9 +92,9 @@ def check(config, owner, request, transport, now):
         expected_architecture=expected["arch"],
         machine=dict(vcpus=machine["guestCpus"], ram_mib=machine["memoryMb"], architecture=machine_architecture),
         image=image,
+        archive_bytes=catalog.archive_bytes(config, option["template_id"]),
         pricing=dict(charges=charges, hourly_usd=format(amount, "f") if amount is not None else None,
-                     policy_hourly_limit_usd=limit, within_policy=amount <= Decimal(limit) if amount is not None else None,
-                     image_transfer=prices.image_transfer(config, option, now)),
+                     policy_hourly_limit_usd=limit, within_policy=amount <= Decimal(limit) if amount is not None else None),
     )
 
 

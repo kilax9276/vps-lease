@@ -14,6 +14,7 @@ from vpslease.common import utc, stamp
 from vpslease.db import transaction
 from vpslease.service import Service
 from vpslease.simulator import Simulator
+from vpslease.traffic import GIB, billing_month
 from vpslease.worker import Worker
 
 
@@ -87,6 +88,31 @@ class AdminTests(unittest.TestCase):
         self.assertIn(b"/lease-admin/assets/admin.js", self.request(PREFIX)[2])
         self.assertEqual(self.request(PREFIX + "assets/admin.js")[0], 200)
 
+    def test_traffic_statistics_are_scoped_and_keep_unavailable_usage_unknown(self):
+        config = json.loads(self.config_path.read_text())
+        config.update(provider="gce", verified_options=[])
+        self.config_path.write_text(json.dumps(config))
+        root = self.config_path.parent / "traffic"
+        root.mkdir()
+        now = utc()
+        snapshot = root / (billing_month(now) + ".json")
+        snapshot.write_text(json.dumps(dict(measured_through=stamp(now), leases=[
+            dict(owner="lab", lease_id=self.lease, ingress_bytes=400 * GIB, egress_bytes=210 * GIB,
+                 estimated_usd="0.850000", errors={}),
+            dict(owner="spotbridge2", lease_id="other", ingress_bytes=None, egress_bytes=None,
+                 estimated_usd=None, errors={"egress": "monitoring-403"}),
+        ])))
+        response, _, data = self.request(PREFIX + "api/overview?project=lab")
+        self.assertEqual(response, 200)
+        view = json.loads(data)
+        self.assertEqual(view["traffic"]["ingress_bytes"], 400 * GIB)
+        self.assertEqual(view["traffic"]["estimated_usd"], "0.850000")
+        self.assertEqual(view["lease_page"]["items"][0]["traffic"]["egress_bytes"], 210 * GIB)
+        overall = json.loads(self.request(PREFIX + "api/overview")[2])["traffic"]
+        self.assertTrue(overall["access_denied"])
+        self.assertIsNone(overall["estimated_usd"])
+        self.assertEqual(overall["measured_egress"], 1)
+
     def test_deployed_projection_pagination_and_secrets(self):
         status, headers, data = self.request(PREFIX + "api/overview?project=lab")
         self.assertEqual(status, 200)
@@ -104,7 +130,8 @@ class AdminTests(unittest.TestCase):
         self.assertIsNotNone(lease["expires_at"])
         self.assertEqual(len(lease["operations"]), 3)
         self.assertEqual(lease["image"], self.service.config["templates"]["ubuntu-ci-v1"]["image"])
-        self.assertEqual(lease["estimate"]["image_transfer"]["amount"], "0.100")
+        self.assertNotIn("image_transfer", lease["estimate"])
+        self.assertEqual(lease["archive_bytes"], 512 * 1024**2)
         self.assertEqual([row["item"] for row in lease["estimate"]["hourly"]],
                          ["compute", "compute", "disk", "ipv4", "ipv6"])
         period = lease["estimate"]["period"]
@@ -150,6 +177,18 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(snapshot["totals"]["reserved"], 1)
         self.assertEqual(snapshot["lease_page"]["items"][0]["estimate"], {})
         self.assertNotIn("period", snapshot["group_page"]["items"][0])
+
+    def test_existing_lease_keeps_its_saved_archive_estimate(self):
+        archive = dict(basis="Image/artifact transfer once per VM, 536870912 bytes",
+                       source="Historical fixture", amount="0.10")
+        with transaction(self.service.path) as db:
+            db.execute("UPDATE leases SET spec=json_set(json_remove(spec,'$.archive_bytes'),"
+                       "'$.estimate.image_transfer',json(?)) WHERE id=?", (json.dumps(archive), self.lease))
+        status, _, data = self.request(PREFIX + "api/overview?project=lab")
+        self.assertEqual(status, 200)
+        lease = json.loads(data)["lease_page"]["items"][0]
+        self.assertIsNone(lease["archive_bytes"])
+        self.assertEqual(lease["estimate"]["image_transfer"], archive)
 
     def test_mixed_group_cost_sums_chosen_members_and_preserves_unknown_traffic(self):
         request = json.loads(Path("examples/plan.json").read_text())

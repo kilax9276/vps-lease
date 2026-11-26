@@ -65,6 +65,7 @@ class ComputeTransport:
         host, base = {
             "compute": ("compute.googleapis.com", "/compute/v1/"),
             "resource-manager": ("cloudresourcemanager.googleapis.com", "/v3/"),
+            "monitoring": ("monitoring.googleapis.com", "/v3/"),
         }[api]
         conn = http.client.HTTPSConnection(host, timeout=5)
         try:

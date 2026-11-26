@@ -70,6 +70,11 @@ def snapshot(bindings, fetch, now):
                 observed_at=stamp(now),
                 source=source,
             )
+            if component == "egress":
+                rates[component]["tiers"] = [
+                    dict(start_gib=format(start * factor, "f"), usd_per_gib=format(price / factor, "f"))
+                    for start, price in zip(thresholds, prices)
+                ]
         tariffs.append(dict(option=entry["option"], rates=rates))
     return tariffs
 

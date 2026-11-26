@@ -1,0 +1,19 @@
+[Unit]
+Description=Collect measured VPS Lease internet traffic
+After=network-online.target vps-lease-google-token.service
+Wants=network-online.target
+Requires=vps-lease-google-token.service
+
+[Service]
+Type=oneshot
+User=vps-lease
+Group=vps-lease
+WorkingDirectory=/var/www/vps-lease
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=LEASE_GOOGLE_TOKEN_FILE=/run/vps-lease-auth/google.oauth
+ExecStart=/usr/bin/python3 -m vpslease.traffic --config /etc/vps-lease/production.json --state /var/lib/vps-lease
+ReadWritePaths=/var/lib/vps-lease
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

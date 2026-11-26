@@ -94,6 +94,13 @@ def estimates(cfg, option, hours, traffic, now):
     return parts
 
 
+def archive_bytes(config, template_id):
+    size = config["templates"][template_id].get("image_transfer", {}).get("size_bytes")
+    if size is not None and (type(size) is not int or not 0 <= size <= 2**63 - 1):
+        raise ValueError("image_transfer.size_bytes must be a nonnegative integer")
+    return size
+
+
 def total(parts):
     if all("amount" in p for p in parts):
         return sum(Decimal(p["amount"]) for p in parts)
@@ -113,7 +120,6 @@ def plan(cfg, policy, req, now):
         selection = {k: v for k, v in opt.items() if k != "capacity"}
         selection.update(purpose=req["purpose"], plan_id=pid)
         parts = estimates(cfg, opt, req.get("duration_hours", 1), req.get("egress_gib"), now)
-        parts.append(prices.image_transfer(cfg, opt, now))
         reasons = ["Capacity is determined at insert"]
         candidate = dict(request=selection, estimates=parts, capacity=opt["capacity"], reasons=reasons)
         amount = total(parts)

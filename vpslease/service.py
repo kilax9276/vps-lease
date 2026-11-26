@@ -170,11 +170,10 @@ class Service:
                 if hourly + rate > Decimal(policy["max_hourly_usd"]):
                     raise Problem(409, "budget", "Hourly resource estimate exceeds policy")
                 hourly += rate
-                transfer = prices.image_transfer(pricing, option, now)
-                estimate = dict(hourly=fixed, image_transfer=transfer)
+                estimate = dict(hourly=fixed)
                 if usage is not None:
                     charges = catalog.estimates(pricing, option, usage["duration_hours"], usage["egress_gib"], now)
-                    amount = catalog.total([*charges, transfer])
+                    amount = catalog.total(charges)
                     estimate["period"] = dict(
                         usage, charges=charges, total_usd=format(amount, "f") if amount is not None else None,
                     )
@@ -203,6 +202,7 @@ class Service:
             elif req["purpose"] == "test":
                 deadline = latest
         spec = allocation_spec(self.config, policy, req, option, key, str(uuid.uuid4()))
+        spec["archive_bytes"] = catalog.archive_bytes(self.config, req["template_id"])
         spec["estimate"] = estimate
         db.execute(
             """INSERT INTO leases(owner,id,gid,fingerprint,request,spec,phase,updated,deadline,hourly)

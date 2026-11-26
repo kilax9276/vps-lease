@@ -15,8 +15,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import catalog, prices
-from .common import stamp, utc
+from .common import instant, stamp, utc
 from .service import cleanup_pending, group_phase
+from .traffic import billing_month
 
 PREFIX = "/lease-admin/"
 HEADER = "X-VPS-Lease-Admin-Token"
@@ -42,6 +43,7 @@ def lease_view(db, row):
         updated_at=row["updated"], expires_at=row["deadline"], hourly_usd=row["hourly"],
         purpose=request.get("purpose"), template_id=request.get("template_id"), market=request.get("market"),
         machine_type=request.get("machine_type"), image=row["image"], comment=request.get("comment"),
+        archive_bytes=row["archive_bytes"],
         estimate=json.loads(row["estimate"] or "{}"),
         location={key: request.get("geo", {}).get(key) for key in ("country", "region", "zone")},
         network={key: request.get("network", {}).get(key) for key in ("family", "tier")},
@@ -74,6 +76,29 @@ def group_view(db, row):
     return view
 
 
+def traffic_view(state_path, owners, now):
+    month = billing_month(now)
+    try:
+        raw = (state_path / "traffic" / (month + ".json")).read_text()
+        report = json.loads(raw)
+        rows = [row for row in report["leases"] if row["owner"] in owners]
+        by_lease = {(row["owner"], row["lease_id"]): {
+            field: row[field] for field in ("ingress_bytes", "egress_bytes", "estimated_usd")
+        } for row in rows}
+        incoming = [row["ingress_bytes"] for row in rows if type(row["ingress_bytes"]) is int]
+        outgoing = [row["egress_bytes"] for row in rows if type(row["egress_bytes"]) is int]
+        costs = [Decimal(row["estimated_usd"]) for row in rows if row["estimated_usd"] is not None]
+        return dict(
+            month=month, measured_through=stamp(instant(report["measured_through"])), leases=len(rows),
+            measured_ingress=len(incoming), measured_egress=len(outgoing),
+            ingress_bytes=sum(incoming) if incoming else None, egress_bytes=sum(outgoing) if outgoing else None,
+            estimated_usd=format(sum(costs), ".6f") if costs and len(costs) == len(rows) else None,
+            access_denied=any("monitoring-403" in row["errors"].values() for row in rows),
+        ), by_lease
+    except (OSError, KeyError, TypeError, ValueError, ArithmeticError):
+        return dict(month=month), {}
+
+
 def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
     config = json.loads(config_path.read_text())
     policies = config["projects"]
@@ -99,7 +124,7 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
         leases = [lease_view(db, row) for row in db.execute(
             f"SELECT id,owner,gid,phase,updated,deadline,hourly,request,resource,vm_id,disk_id,error, "
             f"json_extract(spec,'$.zone') AS actual_zone, json_extract(spec,'$.image') AS image, "
-            f"json_extract(spec,'$.estimate') AS estimate FROM leases "
+            f"json_extract(spec,'$.estimate') AS estimate, json_extract(spec,'$.archive_bytes') AS archive_bytes FROM leases "
             f"WHERE {where} ORDER BY (phase='deleted'),updated DESC,id LIMIT ? OFFSET ?",
             (*owners, PER_PAGE, (lease_page - 1) * PER_PAGE),
         )]
@@ -136,14 +161,20 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
             options.append(dict(option, project=owner, subnet=config["regions"][region]["subnet"],
                                 evidence=config.get("deployment_evidence", {}).get(region),
                                 image=template["image"], charges=fixed, egress=egress,
-                                image_transfer=prices.image_transfer(config, option, now),
+                                archive_bytes=catalog.archive_bytes(config, option["template_id"]),
                                 hourly_usd=format(hourly, "f") if hourly is not None else None))
+    traffic = None
+    if config["provider"] == "gce":
+        traffic, by_lease = traffic_view(state_path, owners, now)
+        for lease in leases:
+            lease["traffic"] = by_lease.get((lease["project"], lease["id"]))
     return dict(
         updated_at=stamp(now), projects_available=projects_available, projects=projects, options=options,
         provider=dict(configured=config["provider"], ledger=backend[0] if backend else None,
                       paid_enabled=config.get("allow_paid") is True,
                       price_max_age_seconds=config.get("price_max_age_seconds")),
         totals=dict(leases=total_leases, reserved=sum(in_quota.values()), cleanup=pending, groups=groups),
+        traffic=traffic,
         lease_page=dict(number=lease_page, size=PER_PAGE, total=total_leases, items=leases),
         group_page=dict(number=group_page, size=PER_PAGE, total=groups, items=group_rows),
     )

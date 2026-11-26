@@ -545,7 +545,7 @@ class Lifecycle(unittest.TestCase):
         for key in keys:
             self.assertIsNone(self.p.get(self.spec(key), "disks"))
 
-    def test_plan_adds_one_image_transfer_per_vm_and_uses_hourly_quota_separately(self):
+    def test_incoming_image_transfer_does_not_affect_plan_or_accepted_price(self):
         template = self.cfg["templates"]["ubuntu-ci-v1"]
         plan = json.loads(Path("examples/plan.json").read_text())
         plan.update(count=2, duration_hours=6, egress_gib=2, allowed_markets=["spot"])
@@ -556,9 +556,9 @@ class Lifecycle(unittest.TestCase):
         validate("PlanView", result)
         candidate = result["candidates"][0]
         self.assertTrue(result["complete"])
-        self.assertEqual(Decimal(candidate["group_total"]) - Decimal(original["group_total"]), Decimal("0.2"))
+        self.assertEqual(candidate["group_total"], original["group_total"])
         traffic = [part for part in candidate["estimates"] if part["item"] == "traffic"]
-        self.assertEqual([part["amount"] for part in traffic], ["0.16", "0.10"])
+        self.assertEqual([part["amount"] for part in traffic], ["0.16"])
 
         self.cfg["projects"]["lab"]["max_hourly_usd"] = "0.02"
         self.s.put("lab", self.key, self.req)
@@ -571,17 +571,17 @@ class Lifecycle(unittest.TestCase):
         self.s.put("lab", uid(), group, True)
         for key in keys:
             snapshot = self.spec(key)["estimate"]
-            self.assertEqual(snapshot["image_transfer"]["amount"], "0.20")
-            self.assertEqual(Decimal(snapshot["period"]["total_usd"]), Decimal(candidate["per_node_total"]) + Decimal("0.10"))
+            self.assertNotIn("image_transfer", snapshot)
+            self.assertEqual(snapshot["period"]["total_usd"], candidate["per_node_total"])
 
         template["image_transfer"]["observed_at"] = "2020-01-01T00:00:00Z"
         result = self.s.plan("lab", plan)
-        self.assertFalse(result["complete"])
-        self.assertIn("source rate stale", result["candidates"][0]["reasons"][-1])
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["candidates"][0]["group_total"], candidate["group_total"])
         for member in group["members"]:
             member.update(lease_id=uid(), request=result["candidates"][0]["request"])
         self.s.put("lab", uid(), group, True)
         for member in group["members"]:
             snapshot = self.spec(member["lease_id"])["estimate"]
-            self.assertNotIn("amount", snapshot["image_transfer"])
-            self.assertIsNone(snapshot["period"]["total_usd"])
+            self.assertNotIn("image_transfer", snapshot)
+            self.assertEqual(snapshot["period"]["total_usd"], candidate["per_node_total"])

@@ -18,6 +18,8 @@ const date = value => value ? `${dateFormat.format(new Date(value))} UTC` : "—
 const usd = value => value === null || value === undefined ? "Нет оценки" : `$${numberFormat.format(Number(value))}`;
 const periodTotal = period => period.total_usd === null ? "Неполная оценка" : usd(period.total_usd);
 const hours = value => `${numberFormat.format(value)} ч`;
+const gib = value => value === null || value === undefined ? "Нет данных" : `${numberFormat.format(value / 1073741824)} GiB`;
+const archiveSize = value => Number.isFinite(value) ? `${numberFormat.format(value)} байт` : null;
 let pages = {leases: 1, groups: 1};
 let activeRequest;
 
@@ -79,14 +81,23 @@ function leaseRow(lease) {
     detail(list, "Профиль использования", lease.purpose);
     detail(list, "Группа", lease.group_id);
     detail(list, "Образ загрузочного диска", lease.image);
+    const archive = lease.estimate?.image_transfer;
+    detail(list, "Стартовый архив, ориентир", archiveSize(lease.archive_bytes) ?? archive?.basis);
+    if (archive) {
+      detail(list, "Историческая оценка источника архива", [usd(archive.amount), archive.source].filter(Boolean).join(" · "));
+    }
     detail(list, "Числовой ID VM", lease.resource.instance_id);
     detail(list, "Числовой ID диска", lease.resource.disk_id);
     detail(list, "IPv4", lease.resource.addresses.ipv4);
     detail(list, "IPv6", lease.resource.addresses.ipv6);
     detail(list, "Оценка при создании", lease.hourly_usd !== null ? `${usd(lease.hourly_usd)}/ч` : null);
     chargeDetails(list, lease.estimate?.hourly || []);
-    transferDetail(list, lease.estimate?.image_transfer);
     periodDetails(list, lease.estimate?.period);
+    if (lease.traffic) {
+      detail(list, "Получено из интернета", gib(lease.traffic.ingress_bytes));
+      detail(list, "Отправлено в интернет", gib(lease.traffic.egress_bytes));
+      detail(list, "Исходящий трафик за месяц", usd(lease.traffic.estimated_usd));
+    }
     for (const op of lease.operations) {
       detail(list, actions[op.action] || op.action,
         [operationState[op.state] || op.state, op.operation || `requestId ${op.request_id}`].join(" · "));
@@ -135,12 +146,6 @@ function chargeDetails(list, charges) {
   }
 }
 
-function transferDetail(list, charge) {
-  if (!charge) return;
-  detail(list, "Передача образа или архива за VM",
-    [usd(charge.amount), charge.basis, charge.source, date(charge.observed_at)].filter(Boolean).join(" · "));
-}
-
 function periodDetails(list, period) {
   if (!period) return;
   const traffic = period.charges.find(charge => charge.item === "traffic");
@@ -152,12 +157,12 @@ function optionRow(option) {
   const amount = cell(null, null, "amount");
   amount.append(description(usd(option.hourly_usd), list => {
     detail(list, "Образ загрузочного диска", option.image);
+    detail(list, "Стартовый архив, ориентир", archiveSize(option.archive_bytes));
     chargeDetails(list, option.charges);
     if (option.egress) {
       const rate = option.egress.amount === undefined ? "Нет оценки" : `${usd(option.egress.amount)} / GiB`;
       detail(list, "Исходящий трафик", [rate, option.egress.source, date(option.egress.observed_at)].join(" · "));
     }
-    transferDetail(list, option.image_transfer);
   }));
   const capacity = {unknown: "Проверяется при заказе", available: "Доступна", unavailable: "Недоступна"};
   const evidence = {full_path: "Полный цикл проверен", preflight: "Проверено на чтение"};
@@ -199,7 +204,19 @@ function render(data) {
   byId("leases-count").textContent = data.lease_page.total;
   byId("groups-count").textContent = data.group_page.total;
   byId("catalog-count").textContent = `${data.options.length} вариантов`;
-  byId("catalog-note").textContent = "Варианты текущей политики. Оценка в час включает VM, диск и адреса. Передача образа при запуске и исходящий трафик показаны отдельно.";
+  byId("catalog-note").textContent = "Оценка в час включает VM, диск и адреса. Исходящий интернет-трафик показан отдельно.";
+  byId("traffic-summary").hidden = !data.traffic;
+  if (data.traffic) {
+    const usage = data.traffic;
+    byId("traffic-month").textContent = usage.month;
+    byId("traffic-in").textContent = gib(usage.ingress_bytes);
+    byId("traffic-out").textContent = gib(usage.egress_bytes);
+    byId("traffic-cost").textContent = usd(usage.estimated_usd);
+    const coverage = usage.measured_through
+      ? `Данные до ${date(usage.measured_through)}. Аренд с измерениями входящего ${usage.measured_ingress} из ${usage.leases}, исходящего ${usage.measured_egress} из ${usage.leases}.`
+      : "Измерения Google Cloud Monitoring ещё недоступны.";
+    byId("traffic-observed").textContent = usage.access_denied ? `${coverage} Cloud Monitoring вернул отказ доступа.` : coverage;
+  }
   table("lease-rows", data.lease_page.items, 7, "На этой странице пока нет аренд.", leaseRow);
   table("group-rows", data.group_page.items, 6, "На этой странице пока нет групп.", groupRow);
   table("project-rows", data.projects, 5, "Проекты не заданы.", p => projectRow(p, provider));
