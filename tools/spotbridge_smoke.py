@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,7 @@ def wait(read, predicate, processes):
             view = read()
             if predicate(view):
                 return view
-            if view.get("phase") == "failed":
+            if view.get("phase") in ("failed", "degraded"):
                 raise RuntimeError(view.get("error"))
         except URLError:
             pass
@@ -50,7 +51,20 @@ def wait(read, predicate, processes):
     raise TimeoutError("Stand did not reach the expected phase")
 
 
-def run(peer):
+def inventory_fault(state, lease_id, enabled):
+    with sqlite3.connect(state / "leases.sqlite") as db:
+        (spec,) = db.execute(
+            "SELECT spec FROM leases WHERE owner=? AND id=?", ("spotbridge2", lease_id)
+        ).fetchone()
+    allocation = json.loads(spec)["allocation"]
+    with sqlite3.connect(state / "simulator.sqlite") as db:
+        if enabled:
+            db.execute("INSERT INTO faults VALUES(?,?)", (allocation, "inventory-unavailable"))
+        else:
+            db.execute("DELETE FROM faults WHERE allocation=? AND event=?", (allocation, "inventory-unavailable"))
+
+
+def run(peer, check_observation=False):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         temp = Path(tmp)
         lease_port, exit_port = port(), port()
@@ -81,6 +95,7 @@ def run(peer):
         cfg = temp / "sb2.json"
         cfg.write_text(json.dumps(config))
         root = Path(__file__).resolve().parents[1]
+        lease_state = temp / "lease-state"
         processes = []
         for directory, args in [
             (
@@ -90,7 +105,7 @@ def run(peer):
                     "--config",
                     "examples/simulator.json",
                     "--state",
-                    str(temp / "lease-state"),
+                    str(lease_state),
                     "--port",
                     str(lease_port),
                 ],
@@ -123,6 +138,19 @@ def run(peer):
             lease_path = "/v1/leases/" + view["lease_id"]
             lease = request(lease_url, lease_path, sb)
             assert lease["phase"] == "resource_ready" and "bootstrap_ref" not in lease["request"]
+            if check_observation:
+                inventory_fault(lease_state, view["lease_id"], True)
+                paused = wait(
+                    get, lambda v: v.get("error", {}).get("code") == "observation-unavailable", processes
+                )
+                assert paused["phase"] == "bootstrapping" and paused["generation"] == view["generation"]
+                assert paused["lease_id"] == view["lease_id"] and paused["error"]["retryable"]
+                inventory_fault(lease_state, view["lease_id"], False)
+                recovered = wait(get, lambda v: "error" not in v, processes)
+                assert recovered["phase"] == "bootstrapping" and recovered["lease_id"] == view["lease_id"]
+                renewed = request(lease_url, lease_path, sb)
+                assert renewed["phase"] == "resource_ready" and renewed["resource"] == lease["resource"]
+                print(f"{market}: temporary inventory failure preserved the same generation and VM")
             request(exit_url, path, mvpn, "DELETE")
             wait(get, lambda v: v["phase"] == "deleted" and not v["cleanup_pending"], processes)
             lease = request(lease_url, lease_path, sb)
@@ -133,4 +161,7 @@ def run(peer):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--peer", type=Path, default=Path("/var/www/spotbridge2"))
-    run(parser.parse_args().peer.resolve())
+    parser.add_argument("--observation-outage", action="store_true",
+                        help="Exercise recovery from a simulated Compute inventory outage")
+    args = parser.parse_args()
+    run(args.peer.resolve(), args.observation_outage)

@@ -32,6 +32,8 @@ class Simulator:
 
     def get(self, spec, kind):
         with transaction(self.path, False) as db:
+            if self._fault(db, spec, "inventory-unavailable"):
+                raise ProviderError("google-503", "Simulator inventory temporarily unavailable")
             item = db.execute(
                 "SELECT body FROM inventory WHERE project=? AND zone=? AND name=? AND kind=?",
                 (*self.key(spec), kind),
