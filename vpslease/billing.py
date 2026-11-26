@@ -106,7 +106,8 @@ def main():
 def refresh(bindings, fetch, now, output):
     rates = snapshot(bindings, fetch, now)
     for entry, tariff in zip(bindings, rates):
-        missing = sorted(entry["components"].keys() - tariff["rates"].keys())
+        # Egress does not participate in admission. Refresh fixed prices even when its SKU is unavailable.
+        missing = sorted(entry["components"].keys() - tariff["rates"].keys() - {"egress"})
         if missing:
             selected = entry["option"]
             raise RuntimeError(

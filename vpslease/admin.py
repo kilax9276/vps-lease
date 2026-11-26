@@ -127,13 +127,15 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
                              regions=policy["regions"], markets=policy["markets"], tiers=policy["tiers"],
                              templates=policy["templates"]))
         for option in catalog.options(config, policy):
-            charges = catalog.estimates(config, option, 1, None, now)
-            hourly = catalog.total([r for r in charges if r["item"] != "traffic"])
+            charges = catalog.estimates(config, option, 1, 1, now)
+            fixed = [charge for charge in charges if charge["item"] != "traffic"]
+            egress = next(charge for charge in charges if charge["item"] == "traffic")
+            hourly = catalog.total(fixed)
             template = config["templates"][option["template_id"]]
             region = option["geo"]["region"]
             options.append(dict(option, project=owner, subnet=config["regions"][region]["subnet"],
                                 evidence=config.get("deployment_evidence", {}).get(region),
-                                image=template["image"], charges=charges,
+                                image=template["image"], charges=fixed, egress=egress,
                                 image_transfer=prices.image_transfer(config, option, now),
                                 hourly_usd=format(hourly, "f") if hourly is not None else None))
     return dict(

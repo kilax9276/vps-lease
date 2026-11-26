@@ -116,6 +116,11 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(group["members_by_phase"], {"deleting": 1})
         self.assertEqual(group["period"], {"duration_hours": 3.5, "total_usd": self.candidate["group_total"]})
         self.assertTrue(all(item["project"] == "lab" for item in snapshot["options"]))
+        self.assertTrue(snapshot["options"])
+        for option in snapshot["options"]:
+            self.assertNotIn("traffic", {charge["item"] for charge in option["charges"]})
+            expected = "0.08" if option["network"]["tier"] == "standard" else "0.12"
+            self.assertEqual(option["egress"]["amount"], expected)
         for secret in (b"PRIVATE_PROVIDER_ERROR", b"SYNTHETIC_STARTUP_DATA", b"SYNTHETIC_API_CREDENTIAL", b"admin-proxy-fixture"):
             self.assertNotIn(secret, data)
         self.assertEqual(json.loads(self.request(PREFIX + "api/overview?leases=2")[2])["lease_page"]["items"], [])

@@ -62,7 +62,7 @@ class BillingTests(unittest.TestCase):
     def test_incomplete_refresh_preserves_previous_snapshot(self):
         option = dict(geo=dict(region="europe-west3"), market="spot", machine_type="e2-micro")
         spec = dict(sku="sku-cpu", usage_type="Preemptible", billing_unit="h", estimate_units_per_billing_unit=1)
-        bindings = [dict(option=option, components=dict(cpu=spec))]
+        bindings = [dict(option=option, components=dict(cpu=spec, egress={**spec, "sku": "sku-egress"}))]
         price = dict(currencyCode="USD", nanos=25000000)
         sku = dict(skuId="sku-cpu", name="test-sku", serviceRegions=["europe-west3"],
                    category=dict(usageType="Preemptible"),
@@ -71,7 +71,9 @@ class BillingTests(unittest.TestCase):
             target = Path(state) / "tariffs.json"
             refresh(bindings, lambda _: {"skus": [sku]}, utc(), target)
             before = target.read_bytes()
-            self.assertEqual(json.loads(before)[0]["rates"]["cpu"]["usd_per_unit"], "0.025")
+            rates = json.loads(before)[0]["rates"]
+            self.assertEqual(rates["cpu"]["usd_per_unit"], "0.025")
+            self.assertNotIn("egress", rates)
             with self.assertRaisesRegex(RuntimeError, "Tariff refresh incomplete.*cpu"):
                 refresh(bindings, lambda _: {"skus": []}, utc(), target)
             self.assertEqual(target.read_bytes(), before)

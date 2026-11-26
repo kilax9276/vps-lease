@@ -9,7 +9,7 @@ const statusText = {
 };
 const actions = {insert: "Создание VM", "delete-vm": "Удаление VM", "delete-disk": "Удаление диска"};
 const operationState = {planned: "Запланирована", sending: "Отправляется", pending: "В работе", done: "Завершена", error: "Ошибка"};
-const chargeNames = {disk: "Диск", ipv4: "IPv4", ipv6: "IPv6", traffic: "Исходящий трафик"};
+const chargeNames = {disk: "Диск", ipv4: "IPv4", ipv6: "IPv6"};
 const dateFormat = new Intl.DateTimeFormat("ru-RU", {
   dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
 });
@@ -131,8 +131,7 @@ function chargeDetails(list, charges) {
   let compute = 0;
   for (const charge of charges) {
     const name = charge.item === "compute" ? ["CPU", "RAM"][compute++] : chargeNames[charge.item] || charge.item;
-    const price = charge.amount === undefined && charge.item === "traffic" ? "Зависит от объёма" : usd(charge.amount);
-    detail(list, name, [price, charge.source, date(charge.observed_at)].join(" · "));
+    detail(list, name, [usd(charge.amount), charge.source, date(charge.observed_at)].join(" · "));
   }
 }
 
@@ -154,6 +153,10 @@ function optionRow(option) {
   amount.append(description(usd(option.hourly_usd), list => {
     detail(list, "Образ загрузочного диска", option.image);
     chargeDetails(list, option.charges);
+    if (option.egress) {
+      const rate = option.egress.amount === undefined ? "Нет оценки" : `${usd(option.egress.amount)} / GiB`;
+      detail(list, "Исходящий трафик", [rate, option.egress.source, date(option.egress.observed_at)].join(" · "));
+    }
     transferDetail(list, option.image_transfer);
   }));
   const capacity = {unknown: "Проверяется при заказе", available: "Доступна", unavailable: "Недоступна"};
