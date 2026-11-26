@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import catalog
+from . import catalog, prices
 from .common import stamp, utc
 from .service import cleanup_pending, group_phase
 
@@ -39,7 +39,8 @@ def lease_view(db, row):
         id=row["id"], project=row["owner"], group_id=row["gid"], phase=row["phase"],
         updated_at=row["updated"], expires_at=row["deadline"], hourly_usd=row["hourly"],
         purpose=request.get("purpose"), template_id=request.get("template_id"), market=request.get("market"),
-        machine_type=request.get("machine_type"),
+        machine_type=request.get("machine_type"), image=row["image"], comment=request.get("comment"),
+        estimate=json.loads(row["estimate"] or "{}"),
         location={key: request.get("geo", {}).get(key) for key in ("country", "region", "zone")},
         network={key: request.get("network", {}).get(key) for key in ("family", "tier")},
         resource=dict(zone=row["actual_zone"] or resource.get("zone"), instance_id=row["vm_id"], disk_id=row["disk_id"],
@@ -64,20 +65,22 @@ def group_view(db, row):
 def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
     config = json.loads(config_path.read_text())
     policies = config["projects"]
-    if project is not None and project not in policies:
-        raise ValueError("Unknown project")
-    owners = [project] if project else list(policies)
     config["tariffs"] = (
         json.loads((config_path.parent / config["tariffs_file"]).read_text())
         if "tariffs_file" in config else config.get("tariffs", [])
     )
-    where = "owner IN (" + ",".join("?" for _ in owners) + ")"
     now = utc()
     source = (state_path / "leases.sqlite").resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(source, uri=True, timeout=3)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         backend = db.execute("SELECT provider FROM store_identity").fetchone()
+        recorded_owners = {row[0] for row in db.execute("SELECT owner FROM leases UNION SELECT owner FROM groups_")}
+        projects_available = sorted(recorded_owners | policies.keys())
+        if project is not None and project not in projects_available:
+            raise ValueError("Unknown project")
+        owners = [project] if project else projects_available
+        where = "owner IN (" + ",".join("?" for _ in owners) + ")"
         counts = list(db.execute(
             f"SELECT owner,phase,COUNT(*) AS total, SUM(error IS NOT NULL) AS errors FROM leases "
             f"WHERE {where} GROUP BY owner,phase", owners,
@@ -85,7 +88,8 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
         groups = db.execute(f"SELECT COUNT(*) FROM groups_ WHERE {where}", owners).fetchone()[0]
         leases = [lease_view(db, row) for row in db.execute(
             f"SELECT id,owner,gid,phase,updated,deadline,hourly,request,resource,vm_id,disk_id,error, "
-            f"json_extract(spec,'$.zone') AS actual_zone FROM leases "
+            f"json_extract(spec,'$.zone') AS actual_zone, json_extract(spec,'$.image') AS image, "
+            f"json_extract(spec,'$.estimate') AS estimate FROM leases "
             f"WHERE {where} ORDER BY (phase='deleted'),updated DESC,id LIMIT ? OFFSET ?",
             (*owners, PER_PAGE, (lease_page - 1) * PER_PAGE),
         )]
@@ -102,7 +106,9 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
                   if cleanup_pending(row["phase"], row["errors"]))
     projects, options = [], []
     for owner in owners:
-        policy = policies[owner]
+        policy = policies.get(owner)
+        if policy is None:
+            continue
         projects.append(dict(id=owner, gcp_project=policy.get("project"), quota=policy["quota"],
                              quota_used=in_quota[owner], max_hours=policy["max_hours"],
                              default_ttl_seconds=policy.get("default_ttl_seconds"),
@@ -118,13 +124,14 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
             options.append(dict(option, project=owner, subnet=config["regions"][region]["subnet"],
                                 evidence=config.get("deployment_evidence", {}).get(region),
                                 image=template["image"], charges=charges,
+                                image_transfer=prices.image_transfer(config, option, now),
                                 hourly_usd=format(hourly, "f") if hourly is not None else None))
     return dict(
-        updated_at=stamp(now), projects_available=list(policies), projects=projects, options=options,
+        updated_at=stamp(now), projects_available=projects_available, projects=projects, options=options,
         provider=dict(configured=config["provider"], ledger=backend[0] if backend else None,
                       paid_enabled=config.get("allow_paid") is True,
                       price_max_age_seconds=config.get("price_max_age_seconds")),
-        totals=dict(leases=total_leases, reserved=sum(p["quota_used"] for p in projects), cleanup=pending, groups=groups),
+        totals=dict(leases=total_leases, reserved=sum(in_quota.values()), cleanup=pending, groups=groups),
         lease_page=dict(number=lease_page, size=PER_PAGE, total=total_leases, items=leases),
         group_page=dict(number=group_page, size=PER_PAGE, total=groups, items=group_rows),
     )

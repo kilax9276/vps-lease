@@ -73,12 +73,17 @@ function table(id, items, width, message, builder) {
 function leaseRow(lease) {
   const item = cell(null, null);
   item.append(description(lease.id, list => {
+    detail(list, "Комментарий", lease.comment);
+    detail(list, "Профиль использования", lease.purpose);
     detail(list, "Группа", lease.group_id);
+    detail(list, "Образ загрузочного диска", lease.image);
     detail(list, "Числовой ID VM", lease.resource.instance_id);
     detail(list, "Числовой ID диска", lease.resource.disk_id);
     detail(list, "IPv4", lease.resource.addresses.ipv4);
     detail(list, "IPv6", lease.resource.addresses.ipv6);
     detail(list, "Оценка при создании", lease.hourly_usd !== null ? `${usd(lease.hourly_usd)}/ч` : null);
+    chargeDetails(list, lease.estimate?.hourly || []);
+    transferDetail(list, lease.estimate?.image_transfer);
     for (const op of lease.operations) {
       detail(list, actions[op.action] || op.action,
         [operationState[op.state] || op.state, op.operation || `requestId ${op.request_id}`].join(" · "));
@@ -89,7 +94,7 @@ function leaseRow(lease) {
   const location = lease.resource.zone || lease.location.zone || lease.location.region || "—";
   const shape = [lease.machine_type, lease.market].filter(Boolean).join(" · ");
   return row(item, phaseCell(lease.phase, issue), cell(location, lease.location.country, "mono"),
-    cell(lease.template_id || "—", shape),
+    cell(lease.comment || lease.template_id || "—", lease.comment ? [lease.template_id, shape].filter(Boolean).join(" · ") : shape, "lease-profile"),
     cell(lease.expires_at ? date(lease.expires_at) : (lease.purpose ? "Без таймера" : "—"), null, "nowrap"),
     cell(date(lease.updated_at), null, "nowrap"));
 }
@@ -114,15 +119,27 @@ function projectRow(policy, provider) {
       [...policy.regions, ...policy.templates].join(", ")));
 }
 
+function chargeDetails(list, charges) {
+  let compute = 0;
+  for (const charge of charges) {
+    const name = charge.item === "compute" ? ["CPU", "RAM"][compute++] : chargeNames[charge.item] || charge.item;
+    const price = charge.amount === undefined && charge.item === "traffic" ? "Зависит от объёма" : usd(charge.amount);
+    detail(list, name, [price, charge.source, date(charge.observed_at)].join(" · "));
+  }
+}
+
+function transferDetail(list, charge) {
+  if (!charge) return;
+  detail(list, "Передача образа или архива за VM",
+    [usd(charge.amount), charge.basis, charge.source, date(charge.observed_at)].filter(Boolean).join(" · "));
+}
+
 function optionRow(option) {
   const amount = cell(null, null, "amount");
   amount.append(description(usd(option.hourly_usd), list => {
-    let compute = 0;
-    for (const charge of option.charges) {
-      const name = charge.item === "compute" ? ["CPU", "RAM"][compute++] : chargeNames[charge.item] || charge.item;
-      const price = charge.amount === undefined ? (charge.item === "traffic" ? "Зависит от объёма" : "Нет оценки") : usd(charge.amount);
-      detail(list, name, [price, charge.source, date(charge.observed_at)].join(" · "));
-    }
+    detail(list, "Образ загрузочного диска", option.image);
+    chargeDetails(list, option.charges);
+    transferDetail(list, option.image_transfer);
   }));
   const capacity = {unknown: "Проверяется при заказе", available: "Доступна", unavailable: "Недоступна"};
   const evidence = {full_path: "Полный цикл проверен", preflight: "Проверено на чтение"};
@@ -164,7 +181,7 @@ function render(data) {
   byId("leases-count").textContent = data.lease_page.total;
   byId("groups-count").textContent = data.group_page.total;
   byId("catalog-count").textContent = `${data.options.length} вариантов`;
-  byId("catalog-note").textContent = "Варианты текущей политики. Оценка в час включает VM, диск и адреса. Трафик считается отдельно.";
+  byId("catalog-note").textContent = "Варианты текущей политики. Оценка в час включает VM, диск и адреса. Передача образа при запуске и исходящий трафик показаны отдельно.";
   table("lease-rows", data.lease_page.items, 6, "На этой странице пока нет аренд.", leaseRow);
   table("group-rows", data.group_page.items, 5, "На этой странице пока нет групп.", groupRow);
   table("project-rows", data.projects, 5, "Проекты не заданы.", p => projectRow(p, provider));

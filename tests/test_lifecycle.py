@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -343,3 +344,25 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.s.get("lab", self.key, True)["phase"], "deleted")
         for key in keys:
             self.assertIsNone(self.p.get(self.spec(key), "disks"))
+
+    def test_plan_adds_one_image_transfer_per_vm_and_uses_hourly_quota_separately(self):
+        template = self.cfg["templates"]["ubuntu-ci-v1"]
+        plan = json.loads(Path("examples/plan.json").read_text())
+        plan.update(count=2, duration_hours=6, egress_gib=2, allowed_markets=["spot"])
+        original = self.s.plan("lab", plan)["candidates"][0]
+        template["image_transfer"] = dict(size_bytes=512*1024**2, usd_per_gib="0.2",
+                                          observed_at=stamp(self.now), source="Artifact fixture")
+        result = self.s.plan("lab", plan)
+        validate("PlanView", result)
+        candidate = result["candidates"][0]
+        self.assertTrue(result["complete"])
+        self.assertEqual(Decimal(candidate["group_total"]) - Decimal(original["group_total"]), Decimal("0.2"))
+        traffic = [part for part in candidate["estimates"] if part["item"] == "traffic"]
+        self.assertEqual([part["amount"] for part in traffic], ["0.16", "0.10"])
+
+        self.cfg["projects"]["lab"]["max_hourly_usd"] = "0.02"
+        self.s.put("lab", self.key, self.req)
+        template["image_transfer"]["observed_at"] = "2020-01-01T00:00:00Z"
+        result = self.s.plan("lab", plan)
+        self.assertFalse(result["complete"])
+        self.assertIn("source rate stale", result["candidates"][0]["reasons"][-1])

@@ -57,6 +57,7 @@ tbody tr:hover { background: #f8fafc; }
 .muted, .secondary { color: var(--muted); font-size: .875rem; }
 .secondary { display: block; margin-top: .12rem; }
 .mono { font-family: ui-monospace, Consolas, monospace; font-size: .875rem; overflow-wrap: anywhere; }
+.lease-profile { overflow-wrap: anywhere; max-width: 28rem; }
 .amount { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 .phase { display: inline-block; border-radius: .45rem; padding: .1rem .38rem; color: #41556a; background: #e9eef3; white-space: nowrap; font-size: .875rem; }

@@ -43,3 +43,52 @@ def breakdown(cfg, option, hours, traffic, now):
             row["amount"] = format(amount, "f")
         rows.append(row)
     return rows
+
+
+def image_transfer(cfg, option, now):
+    """Estimate one artifact download per VM, independently of VM egress."""
+    template = cfg["templates"][option["template_id"]]
+    transfer = template.get("image_transfer")
+    row = dict(item="traffic", currency="USD", observed_at=stamp(now))
+    if transfer is None:
+        if "startup_script_file" in template or "startup_script" in template:
+            row.update(
+                basis="Image/artifact transfer once per VM (volume and source rate unknown)",
+                source="No configured startup artifact estimate",
+            )
+        elif cfg["provider"] == "gce":
+            row.update(
+                basis="Compute Engine boot disk creation from sourceImage",
+                source="https://cloud.google.com/compute/disks-image-pricing",
+                amount="0",
+            )
+        else:
+            row.update(basis="Simulated boot image creation", source="Simulator", amount="0")
+        return row
+
+    size = transfer.get("size_bytes")
+    if size is not None and (type(size) is not int or not 0 <= size <= 2**63 - 1):
+        raise ValueError("image_transfer.size_bytes must be a nonnegative integer")
+    observed = transfer.get("observed_at")
+    source = transfer.get("source")
+    row.update(
+        basis="Image/artifact transfer once per VM"
+        + (f", {size} bytes" if size is not None else " (volume unknown)"),
+        source=source or "No verified artifact source rate",
+        observed_at=observed or stamp(now),
+    )
+    rate = transfer.get("usd_per_gib")
+    if size == 0:
+        row["amount"] = "0"
+    elif size is not None and rate is not None and observed is not None and source:
+        price = Decimal(str(rate))
+        if not price.is_finite() or price < 0:
+            raise ValueError("image_transfer.usd_per_gib must be finite and nonnegative")
+        age = (now - instant(observed)).total_seconds()
+        if 0 <= age <= cfg.get("price_max_age_seconds", 86400):
+            row["amount"] = format(Decimal(size) / 1024**3 * price, "f")
+        else:
+            row["basis"] += " (source rate stale)"
+    elif size is not None:
+        row["basis"] += " (source rate unknown)"
+    return row

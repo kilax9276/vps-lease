@@ -4,7 +4,7 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
-from . import catalog
+from . import catalog, prices
 from .common import Problem, canonical, digest, identifier, instant, stamp, utc, validate
 from .db import DDL, initialize, transaction
 
@@ -151,14 +151,17 @@ class Service:
                             409, "plan-mismatch", "Plan expired or differs from this project or selection"
                         )
                 option = catalog.exact(self.config, policy, req)
-                rate = catalog.total(catalog.estimates(self.config, option, 1, 0, now))
+                charges = catalog.estimates(self.config, option, 1, None, now)
+                fixed = [charge for charge in charges if charge["item"] != "traffic"]
+                rate = catalog.total(fixed)
                 if rate is None or hourly + rate > Decimal(policy["max_hourly_usd"]):
                     raise Problem(409, "budget", "Hourly resource estimate exceeds policy or is unknown")
                 hourly += rate
-                self._reserve(db, owner, key, obj_id if group else None, req, option, rate, policy, now)
+                estimate = dict(hourly=fixed, image_transfer=prices.image_transfer(self.config, option, now))
+                self._reserve(db, owner, key, obj_id if group else None, req, option, rate, estimate, policy, now)
             return self._view(db, self._row(db, owner, obj_id, group), group)
 
-    def _reserve(self, db, owner, key, gid, req, option, rate, policy, now):
+    def _reserve(self, db, owner, key, gid, req, option, rate, estimate, policy, now):
         public = req.copy()
         ref = public.pop("bootstrap_ref", None)
         if ref is not None:
@@ -180,6 +183,7 @@ class Service:
             elif req["purpose"] == "test":
                 deadline = latest
         spec = allocation_spec(self.config, policy, req, option, key, str(uuid.uuid4()))
+        spec["estimate"] = estimate
         db.execute(
             """INSERT INTO leases(owner,id,gid,fingerprint,request,spec,phase,updated,deadline,hourly)
                       VALUES(?,?,?,?,?,?,'requested',?,?,?)""",

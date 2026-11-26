@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from vpslease.admin import HEADER, PREFIX, Handler, private_address
+from vpslease.common import utc, stamp
 from vpslease.db import transaction
 from vpslease.service import Service
 from vpslease.simulator import Simulator
@@ -24,6 +25,12 @@ class AdminTests(unittest.TestCase):
         cfg = json.loads(Path("examples/simulator.json").read_text())
         cfg["projects"]["lab"]["token_env"] = "SYNTHETIC_API_CREDENTIAL"
         cfg["templates"]["ubuntu-ci-v1"]["startup_script"] = "SYNTHETIC_STARTUP_DATA"
+        cfg["templates"]["ubuntu-ci-v1"]["image_transfer"] = {
+            "size_bytes": 512 * 1024**2,
+            "usd_per_gib": "0.20",
+            "source": "Artifact delivery fixture",
+            "observed_at": stamp(utc()),
+        }
         path.write_text(json.dumps(cfg))
         self.service = Service(root / "leases.sqlite", cfg, Simulator(root / "simulator.sqlite"))
         self.group = str(uuid4())
@@ -42,6 +49,7 @@ class AdminTests(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.proxy_token = b"admin-proxy-fixture"
         server.config_path, server.state_path = path, root
+        self.config_path = path
         self.port = server.server_port
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -88,12 +96,30 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(lease["group_id"], self.group)
         self.assertIsNotNone(lease["expires_at"])
         self.assertEqual(len(lease["operations"]), 3)
+        self.assertEqual(lease["image"], self.service.config["templates"]["ubuntu-ci-v1"]["image"])
+        self.assertEqual(lease["estimate"]["image_transfer"]["amount"], "0.100")
+        self.assertEqual([row["item"] for row in lease["estimate"]["hourly"]],
+                         ["compute", "compute", "disk", "ipv4", "ipv6"])
         self.assertEqual(snapshot["group_page"]["items"][0]["members_by_phase"], {"deleting": 1})
         self.assertTrue(all(item["project"] == "lab" for item in snapshot["options"]))
         for secret in (b"PRIVATE_PROVIDER_ERROR", b"SYNTHETIC_STARTUP_DATA", b"SYNTHETIC_API_CREDENTIAL", b"admin-proxy-fixture"):
             self.assertNotIn(secret, data)
         self.assertEqual(json.loads(self.request(PREFIX + "api/overview?leases=2")[2])["lease_page"]["items"], [])
         self.assertEqual(json.loads(self.request(PREFIX + "api/overview?project=spotbridge2")[2])["totals"]["leases"], 0)
+
+    def test_retired_project_history_and_existing_lease_without_cost_snapshot(self):
+        config = json.loads(self.config_path.read_text())
+        del config["projects"]["lab"]
+        self.config_path.write_text(json.dumps(config))
+        with transaction(self.service.path) as db:
+            db.execute("UPDATE leases SET spec=json_remove(spec,'$.estimate') WHERE id=?", (self.lease,))
+        status, _, data = self.request(PREFIX + "api/overview?project=lab")
+        self.assertEqual(status, 200)
+        snapshot = json.loads(data)
+        self.assertIn("lab", snapshot["projects_available"])
+        self.assertEqual(snapshot["projects"], [])
+        self.assertEqual(snapshot["totals"]["reserved"], 1)
+        self.assertEqual(snapshot["lease_page"]["items"][0]["estimate"], {})
 
     def test_private_bindings(self):
         for address in ("127.0.0.1", "10.215.62.2", "192.168.1.1", "172.31.1.1"):

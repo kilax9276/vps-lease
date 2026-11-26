@@ -7,8 +7,9 @@ from uuid import uuid4
 
 from vpslease import catalog
 from vpslease.common import Problem, load_config, stamp, utc, validate
+from vpslease.db import transaction
 from vpslease.dry_run import render
-from vpslease.gce import DISCOVERY, GoogleCompute, INSTANCE
+from vpslease.gce import DISCOVERY, GoogleCompute, insert_body, INSTANCE
 from vpslease.server import load
 from vpslease.service import Service
 from vpslease.worker import Worker
@@ -181,7 +182,7 @@ class GoogleTests(unittest.TestCase):
         ids = [str(uuid4()), str(uuid4())]
         with tempfile.TemporaryDirectory() as state:
             state = Path(state)
-            script = "#!/bin/sh\necho configured receiver\n"
+            script = "#!/bin/sh\narchive=https://bootstrap.test.invalid/bootstrap/v1/receiver/archive\n"
             (state / "receiver.sh").write_text(script)
             config = state / "simulator.json"
             config.write_text(json.dumps(cfg))
@@ -191,3 +192,14 @@ class GoogleTests(unittest.TestCase):
             svc = Service(state / "lease.db", cfg, None)
             view = svc.put("spotbridge2", ids[0], req)
             self.assertEqual(view["request"], {k: v for k, v in req.items() if k != "bootstrap_ref"})
+
+            new_script = script.replace("/archive", "/archive/" + "a" * 64)
+            (state / "receiver.sh").write_text(new_script)
+            reloaded = Service(state / "lease.db", load_config(config), None)
+            reloaded.put("spotbridge2", ids[0], req)
+            reloaded.put("spotbridge2", ids[1], {**req, "bootstrap_ref": "sb2-v1:" + str(uuid4())})
+            with transaction(reloaded.path, False) as db:
+                for key, expected in zip(ids, (script, new_script)):
+                    spec = json.loads(db.execute("SELECT spec FROM leases WHERE id=?", (key,)).fetchone()[0])
+                    body = insert_body(spec)
+                    self.assertIn(dict(key="startup-script", value=expected), body["metadata"]["items"])

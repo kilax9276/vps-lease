@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -13,6 +14,7 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from vpslease.common import validate
+from vpslease.db import transaction
 from vpslease.server import Handler, load
 from vpslease.worker import Worker
 
@@ -21,9 +23,23 @@ class HTTP(unittest.TestCase):
     def setUp(self):
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
-        tokens = {"LEASE_LAB_TOKEN": "lab-test", "LEASE_SPOTBRIDGE_TOKEN": "exit-test"}
+        config = json.loads(Path("examples/simulator.json").read_text())
+        config["projects"]["build"] = {
+            **config["projects"]["lab"],
+            "token_env": "LEASE_BUILD_TOKEN",
+            "project": "lease-build-sim",
+            "project_number": "100000000003",
+            "quota": 1,
+            "markets": ["standard"],
+            "templates": ["ubuntu-ci-v1"],
+        }
+        config_path = Path(state.name) / "config.json"
+        config_path.write_text(json.dumps(config))
+        tokens = {"LEASE_LAB_TOKEN": "lab-test", "LEASE_SPOTBRIDGE_TOKEN": "exit-test",
+                  "LEASE_BUILD_TOKEN": "build-test"}
         with patch.dict(os.environ, tokens):
-            svc, auth = load("examples/simulator.json", state.name)
+            svc, auth = load(config_path, Path(state.name) / "lease")
+        self.service = svc
         http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{http.server_port}"
         http.service, http.tokens = svc, auth
@@ -46,7 +62,7 @@ class HTTP(unittest.TestCase):
             data=json.dumps(body).encode() if body else None,
         )
         try:
-            with urlopen(req) as r:
+            with urlopen(req, timeout=5) as r:
                 return r.status, json.load(r)
         except HTTPError as error:
             return error.code, json.load(error)
@@ -89,3 +105,54 @@ class HTTP(unittest.TestCase):
         self.cli("release", "--group", gid)
         result = self.cli("wait", "--group", gid, "--until", "deleted")
         self.assertTrue(all(m["phase"] == "deleted" for m in result["members"]))
+
+    def wait_for(self, path, token, phase):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            status, view = self.request("GET", path, token)
+            self.assertEqual(status, 200, view)
+            validate("LeaseStatus", view)
+            if view["phase"] == phase:
+                return view
+            self.assertNotIn(view["phase"], ("failed", "preempted"), view)
+            time.sleep(0.025)
+        self.fail(f"{path} timed out waiting for {phase}")
+
+    def test_product_catalog_allocation_and_confirmed_release(self):
+        token = "build-test"
+        base = "/v1/leases/"
+        key, next_key = str(uuid4()), str(uuid4())
+        req = json.loads(Path("examples/lease.json").read_text())
+
+        status, catalog = self.request("GET", "/v1/lease-catalog?purpose=test", token)
+        self.assertEqual(status, 200)
+        validate("Catalog", catalog)
+        self.assertEqual({o["market"] for o in catalog["options"]}, {"standard"})
+        self.assertEqual({o["template_id"] for o in catalog["options"]}, {"ubuntu-ci-v1"})
+        self.assertEqual(self.request("PUT", base + key, token, req)[1]["code"], "unavailable-option")
+        self.assertEqual(self.request("PUT", base + key, "lab-test", req)[0], 202)
+        self.assertEqual(self.request("GET", base + key, token)[0], 404)
+
+        req["market"] = "standard"
+        first = self.request("PUT", base + key, token, req)
+        self.assertEqual(first[0], 202, first)
+        repeated = self.request("PUT", base + key, token, req)
+        self.assertIn(repeated[0], (200, 202), repeated)
+        ready = self.wait_for(base + key, token, "resource_ready")
+        self.assertEqual(ready["resource"]["project_number"], "100000000003")
+        self.assertEqual(self.request("PUT", base + next_key, token, req)[1]["code"], "quota-exceeded")
+
+        other = self.wait_for(base + key, "lab-test", "resource_ready")
+        self.assertNotEqual(other["resource"]["instance_id"], ready["resource"]["instance_id"])
+        self.assertIn(self.request("DELETE", base + key, token)[0], (200, 202))
+        released = self.wait_for(base + key, token, "deleted")
+        self.assertFalse(released["cleanup_pending"])
+        self.assertEqual(self.request("DELETE", base + key, token)[1], released)
+        self.assertEqual(self.request("PUT", base + key, token, req)[1], released)
+
+        with transaction(self.service.path, False) as db:
+            spec = json.loads(db.execute("SELECT spec FROM leases WHERE owner=? AND id=?", ("build", key)).fetchone()[0])
+        for kind in ("instances", "disks"):
+            self.assertIsNone(self.service.provider.get(spec, kind))
+        self.assertEqual(self.request("GET", base + key, "lab-test")[1]["phase"], "resource_ready")
+        self.assertEqual(self.request("PUT", base + next_key, token, req)[0], 202)

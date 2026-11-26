@@ -113,6 +113,7 @@ def plan(cfg, policy, req, now):
         selection = {k: v for k, v in opt.items() if k != "capacity"}
         selection.update(purpose=req["purpose"], plan_id=pid)
         parts = estimates(cfg, opt, req.get("duration_hours", 1), req.get("egress_gib"), now)
+        parts.append(prices.image_transfer(cfg, opt, now))
         reasons = ["Capacity is determined at insert"]
         candidate = dict(request=selection, estimates=parts, capacity=opt["capacity"], reasons=reasons)
         amount = total(parts)
