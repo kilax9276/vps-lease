@@ -627,3 +627,9 @@ Cloud Monitoring вернула 403. Выпуск и внешние запрос
 В отдельном сетевом пространстве прошли 45 тестов Lease, автономный
 `vpslease.dry_run` и `tests.admin_https_stand`. Также прошли 17 примеров
 контракта и `node --check vpslease/admin_assets/admin.js`.
+
+Отдельный `projects.testIamPermissions` штатным токеном Lease вернул
+HTTP 200. У сервисной учётной записи есть `resourcemanager.projects.get`,
+но нет `getIamPolicy`, `setIamPolicy` и `monitoring.timeSeries.list`.
+Право чтения метрик должен выдать администратор IAM проекта. Политика
+доступа не менялась.
