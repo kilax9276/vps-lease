@@ -709,6 +709,7 @@
     "ExitCreate": {
       "type": "object",
       "properties": {
+        "comment": {"type": "string", "minLength": 1, "maxLength": 500},
         "relay_idle_timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 3600, "default": 60},
         "ingress_id": {
           "type": "string",
