@@ -63,23 +63,22 @@ HTTP-сервис выбирает GCE только с профилем `provide
 
 ## Вход в панели на 62
 
-С рабочего компьютера откройте туннель существующей SSH-учётной записью на 62.
+Откройте панель из сети, чей публичный IPv4 есть в списке Spotbridge v1,
+и войдите под общей учётной записью HTTP Basic для админок на 62. Обе панели
+работают в режиме просмотра. [VPS Lease](https://62.146.176.207:9443/lease-admin/)
+· [Spotbridge 2.0](https://62.146.176.207:9443/spotbridge2/)
 
-```bash
-ssh -N -L 127.0.0.1:18722:/var/lib/vps-lease-admin-access/admin.sock root@62.146.176.207
-```
+Служба `deploy/vps-lease-admin.service` читает рабочий журнал и слушает
+`127.0.0.1:8722`. Скопируйте `deploy/vps-lease-admin-public.nginx.conf` в
+`/etc/nginx/spotbridge-admin-public.d/lease.conf`. Общий HTTPS server
+проверяет фактический адрес TCP-клиента по списку из
+`/etc/spotbridge/web-access.json` и требует HTTP Basic. Nginx отправляет
+локальной службе её собственный токен из закрытого файла
+`/etc/nginx/service-admin-secrets/lease.conf`. Токен совпадает со значением
+`VPS_LEASE_ADMIN_PROXY_TOKEN` в `/etc/vps-lease/admin.env`.
 
-Пока туннель открыт, перейдите в [VPS Lease](http://127.0.0.1:18722/lease-admin/)
-или [Spotbridge 2.0](http://127.0.0.1:18722/spotbridge2/). Вход через SSH
-доступен root и группе `kilax` на 62. Панели работают в режиме просмотра.
-
-Служба `deploy/vps-lease-admin.service` читает рабочий журнал. Конфиг
-`deploy/vps-lease-admin-ssh.nginx.conf` подключается к Nginx на 62.
-Каталог сокета `/var/lib/vps-lease-admin-access` принадлежит `root:kilax`
-и имеет права `0750`. Закрытые файлы `lease.conf` и `spotbridge2.conf`
-в `/etc/nginx/service-admin-secrets/` задают соответствующие заголовки
-`X-VPS-Lease-Admin-Token` и `X-Spotbridge2-Admin-Token`.
-Секреты в этих файлах должны совпадать с настройками админ-процессов.
+Старый SSH-путь отвечает перенаправлением на HTTPS. MVPN использует HTTPS
+на 62 для ссылок на обе панели.
 
 ## Проверки
 
@@ -90,4 +89,6 @@ python3 ../spotbridge-coordination/check_contract.py
 python3 tools/spotbridge_smoke.py --peer /var/www/spotbridge2
 ```
 
-Последняя команда запускает оба HTTP-сервиса с временными базами и проверяет аренду до `bootstrapping` и освобождение на обоих рынках. Отдельный тест `/var/www/spotbridge2/tests/run-network-lab` проводит пакеты MVPN через изолированные сетевые пространства. Результаты и границы покрытия приведены в [STATUS.md](STATUS.md).
+Команда `spotbridge_smoke.py` запускает оба HTTP-сервиса с временными базами и проверяет аренду до `bootstrapping` и освобождение на обоих рынках. Отдельный тест `/var/www/spotbridge2/tests/run-network-lab` проводит пакеты MVPN через изолированные сетевые пространства. Результаты и границы покрытия приведены в [STATUS.md](STATUS.md).
+
+На 62 команда `sudo unshare --net -- python3 -B -m tests.admin_https_stand` проверяет наследование IP-допуска и HTTP Basic общим HTTPS server. Она запускает Nginx и симулятор аренды внутри отдельного сетевого пространства.

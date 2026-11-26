@@ -165,3 +165,27 @@ SKU Google Billing — каждые 12 часов. Обе операции пр�
 к панели получил HTTP 403, запрос с посторонним Host — 421.
 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -q` прошла
 26 тестов. `nginx -t` и `systemd-analyze verify` прошли.
+
+## 26 ноября 2026 — IP-допуск к админке Lease на 62
+
+`https://62.146.176.207:9443/lease-admin/` наследует общий фильтр адреса
+TCP-клиента и HTTP Basic от Nginx Spotbridge 2.0 `e841283`. Четыре IPv4
+совпали со списком `allowed_client_ips` из `/etc/spotbridge/web-access.json`.
+Nginx отбрасывает входящие заголовки при проксировании и добавляет собственный
+служебный токен. Токен обновлён. Backend панели слушает `127.0.0.1:8722`.
+
+- `sudo unshare --net -- python3 -B -m tests.admin_https_stand` проверила
+  200 для HTML, CSS, JS и JSON с каждого из четырёх IPv4 и верным паролем,
+  401 без пароля и 403 с постороннего адреса даже при подделке forwarded IP.
+  Это прогон общего HTTPS-конфига с тестовыми учётными данными в отдельном
+  сетевом пространстве.
+- На рабочем 62 все четыре ресурса вернули 403 через HTTPS с постороннего
+  адреса и 200 при проверке loopback backend с новым токеном. Старый
+  SSH-сокет возвращает 302 на прямой HTTPS. Порт 8722 на WireGuard закрыт,
+  поэтому прежний прокси MVPN лишён доступа к backend. Рабочий запрос
+  без авторизации к пути на 45 вернул 401. Редирект после входа на 45
+  следует отдельно подтвердить в MVPN.
+- Прошли 26 тестов `python3 -m unittest discover -v`, 14 сообщений
+  `check_contract.py`, HTTP-цикл Spot и Standard через
+  `python3 -B tools/spotbridge_smoke.py`, `nginx -t` и
+  `systemd-analyze verify deploy/vps-lease-admin.service`.

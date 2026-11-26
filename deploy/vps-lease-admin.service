@@ -1,7 +1,6 @@
 [Unit]
 Description=VPS Lease administration dashboard
-Requires=wg-quick@mvpn-admin.service
-After=wg-quick@mvpn-admin.service vps-lease.service
+After=vps-lease.service
 
 [Service]
 Type=exec
@@ -10,7 +9,7 @@ Group=vps-lease
 WorkingDirectory=/var/www/vps-lease
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=/etc/vps-lease/admin.env
-ExecStart=/usr/bin/python3 -m vpslease.admin --config /etc/vps-lease/production.json --state /var/lib/vps-lease --bind 10.215.62.2 --port 8722
+ExecStart=/usr/bin/python3 -m vpslease.admin --config /etc/vps-lease/production.json --state /var/lib/vps-lease --bind 127.0.0.1 --port 8722
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
