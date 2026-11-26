@@ -119,7 +119,7 @@ def collect(config, database, transport, now, month=None, *, archived_samples=No
         if not re.fullmatch(r"[a-z0-9-]+", project) or not re.fullmatch(r"[a-z0-9-]+", zone) or (instance and not instance.isdigit()):
             raise ValueError("Invalid recorded provider identity")
         record = dict(owner=lease["owner"], lease_id=lease["id"], ingress_bytes=None, egress_bytes=None,
-                      estimated_usd=None, errors={})
+                      estimated_usd=None, upper_estimate_usd=None, errors={})
         finalized = instance and deleted_at and deleted_at <= end
         sample = dict(project=project, zone=zone, instance=instance, through=stamp(stop)) if finalized else None
         cached = (archived_samples or {}).get((lease["owner"], lease["id"]))
@@ -154,7 +154,13 @@ def collect(config, database, transport, now, month=None, *, archived_samples=No
         option = dict(geo={**request["geo"], "zone": zone, "region": spec["region"]}, network=spec["network"],
                       market=spec["market"], machine_type=spec["machine"], template_id=request["template_id"])
         rate = next((row["rates"].get("egress", {}) for row in config.get("tariffs", ()) if row["option"] == option), {})
-        tiers = rate.get("tiers") if rate and 0 <= (now - instant(rate["observed_at"])).total_seconds() <= config["price_max_age_seconds"] else None
+        if rate and not 0 <= (now - instant(rate["observed_at"])).total_seconds() <= config["price_max_age_seconds"]:
+            rate = {}
+        if record["egress_bytes"] is not None and "usd_per_unit" in rate:
+            unit_price = Decimal(rate["usd_per_unit"])
+            if unit_price.is_finite() and unit_price >= 0:
+                record["upper_estimate_usd"] = format(unit_price * record["egress_bytes"] / GIB, "f")
+        tiers = rate.get("tiers")
         for pool in project_pools[project]:
             pools[pool].append((record, tiers if len(project_pools[project]) == 1 else None))
 

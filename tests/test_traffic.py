@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from vpslease.common import stamp
@@ -32,7 +33,7 @@ class TrafficTests(unittest.TestCase):
         config = dict(
             traffic_billing_pools={"the-account": {"complete": True, "projects": ["one", "two"]}},
             price_max_age_seconds=86400,
-            tariffs=[dict(option=option, rates={"egress": dict(tiers=TIERS, observed_at=stamp(now))})],
+            tariffs=[dict(option=option, rates={"egress": dict(tiers=TIERS, usd_per_unit="0.085", observed_at=stamp(now))})],
         )
         seen, reject = [], []
 
@@ -85,15 +86,29 @@ class TrafficTests(unittest.TestCase):
             self.assertEqual(rows["one"]["estimated_usd"], "2.550000")
             self.assertEqual(rows["two"]["estimated_usd"], "1.700000")
             config["traffic_billing_pools"]["the-account"]["complete"] = False
+            rate = config["tariffs"][0]["rates"]["egress"]
+            del rate["tiers"]
             rows = {row["owner"]: row for row in collect(config, ledger, transport, now)["leases"]}
             self.assertIsNone(rows["one"]["estimated_usd"])
             self.assertEqual(rows["two"]["egress_bytes"], 100 * GIB)
+            self.assertEqual(Decimal(rows["one"]["upper_estimate_usd"]), Decimal("12.75"))
+            self.assertEqual(Decimal(rows["two"]["upper_estimate_usd"]), Decimal("8.50"))
+            rate["tiers"] = TIERS
             config["traffic_billing_pools"]["the-account"]["complete"] = True
+
+            with transaction(ledger) as db:
+                db.execute("UPDATE leases SET request=json_set(request,'$.template_id','no-tariff') WHERE owner='two'")
+            rows = {row["owner"]: row for row in collect(config, ledger, transport, now)["leases"]}
+            self.assertIsNone(rows["one"]["estimated_usd"])
+            self.assertIsNone(rows["two"]["upper_estimate_usd"])
+            with transaction(ledger) as db:
+                db.execute("UPDATE leases SET request=json_set(request,'$.template_id','fixture') WHERE owner='two'")
 
             reject.append(("two", "egress"))
             rows = {row["owner"]: row for row in collect(config, ledger, transport, now)["leases"]}
             self.assertIsNone(rows["one"]["estimated_usd"])
             self.assertIsNone(rows["two"]["egress_bytes"])
+            self.assertIsNone(rows["two"]["upper_estimate_usd"])
             self.assertEqual(rows["two"]["errors"]["egress"], "monitoring-403")
 
             reject.clear()
@@ -109,6 +124,11 @@ class TrafficTests(unittest.TestCase):
             updated = collect(config, ledger, transport, now + timedelta(minutes=20), archived_samples=samples)
             self.assertEqual(seen, [("one", "ingress"), ("one", "ingress"), ("one", "egress"), ("one", "egress")])
             self.assertEqual(updated["leases"], settled["leases"])
+            expired = collect(config, ledger, transport, now + timedelta(days=1, minutes=20), archived_samples=samples)
+            for row in expired["leases"]:
+                self.assertIsNotNone(row["egress_bytes"])
+                self.assertIsNone(row["estimated_usd"])
+                self.assertIsNone(row["upper_estimate_usd"])
 
     def test_collector_skips_only_denied_project_for_current_run(self):
         now = datetime(2026, 11, 26, 16, tzinfo=timezone.utc)

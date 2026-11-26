@@ -98,7 +98,7 @@ class AdminTests(unittest.TestCase):
         snapshot = root / (billing_month(now) + ".json")
         snapshot.write_text(json.dumps(dict(measured_through=stamp(now), leases=[
             dict(owner="lab", lease_id=self.lease, ingress_bytes=400 * GIB, egress_bytes=210 * GIB,
-                 estimated_usd="0.850000", errors={}),
+                 estimated_usd="0.850000", upper_estimate_usd="17.850", errors={}),
             dict(owner="spotbridge2", lease_id="other", ingress_bytes=None, egress_bytes=None,
                  estimated_usd=None, errors={"egress": "monitoring-403"}),
         ])))
@@ -107,10 +107,13 @@ class AdminTests(unittest.TestCase):
         view = json.loads(data)
         self.assertEqual(view["traffic"]["ingress_bytes"], 400 * GIB)
         self.assertEqual(view["traffic"]["estimated_usd"], "0.850000")
+        self.assertEqual(view["traffic"]["upper_estimate_usd"], "17.850000")
         self.assertEqual(view["lease_page"]["items"][0]["traffic"]["egress_bytes"], 210 * GIB)
+        self.assertEqual(view["lease_page"]["items"][0]["traffic"]["upper_estimate_usd"], "17.850")
         overall = json.loads(self.request(PREFIX + "api/overview")[2])["traffic"]
         self.assertTrue(overall["access_denied"])
         self.assertIsNone(overall["estimated_usd"])
+        self.assertIsNone(overall["upper_estimate_usd"])
         self.assertEqual(overall["measured_egress"], 1)
 
     def test_deployed_projection_pagination_and_secrets(self):

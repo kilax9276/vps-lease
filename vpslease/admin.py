@@ -76,23 +76,29 @@ def group_view(db, row):
     return view
 
 
+def traffic_cost_total(rows, field):
+    amounts = [row.get(field) for row in rows]
+    if amounts and None not in amounts:
+        return format(sum(Decimal(amount) for amount in amounts), ".6f")
+    return None
+
+
 def traffic_view(state_path, owners, now):
     month = billing_month(now)
     try:
         raw = (state_path / "traffic" / (month + ".json")).read_text()
         report = json.loads(raw)
         rows = [row for row in report["leases"] if row["owner"] in owners]
-        by_lease = {(row["owner"], row["lease_id"]): {
-            field: row[field] for field in ("ingress_bytes", "egress_bytes", "estimated_usd")
-        } for row in rows}
+        fields = ("ingress_bytes", "egress_bytes", "estimated_usd", "upper_estimate_usd")
+        by_lease = {(row["owner"], row["lease_id"]): {field: row.get(field) for field in fields} for row in rows}
         incoming = [row["ingress_bytes"] for row in rows if type(row["ingress_bytes"]) is int]
         outgoing = [row["egress_bytes"] for row in rows if type(row["egress_bytes"]) is int]
-        costs = [Decimal(row["estimated_usd"]) for row in rows if row["estimated_usd"] is not None]
         return dict(
             month=month, measured_through=stamp(instant(report["measured_through"])), leases=len(rows),
             measured_ingress=len(incoming), measured_egress=len(outgoing),
             ingress_bytes=sum(incoming) if incoming else None, egress_bytes=sum(outgoing) if outgoing else None,
-            estimated_usd=format(sum(costs), ".6f") if costs and len(costs) == len(rows) else None,
+            estimated_usd=traffic_cost_total(rows, "estimated_usd"),
+            upper_estimate_usd=traffic_cost_total(rows, "upper_estimate_usd"),
             access_denied=any("monitoring-403" in row["errors"].values() for row in rows),
         ), by_lease
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError):

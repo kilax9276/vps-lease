@@ -16,6 +16,11 @@ const dateFormat = new Intl.DateTimeFormat("ru-RU", {
 const numberFormat = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 6});
 const date = value => value ? `${dateFormat.format(new Date(value))} UTC` : "—";
 const usd = value => value === null || value === undefined ? "Нет оценки" : `$${numberFormat.format(Number(value))}`;
+function trafficCost(usage) {
+  if (usage.estimated_usd != null) return usd(usage.estimated_usd);
+  if (usage.upper_estimate_usd != null) return `${usd(usage.upper_estimate_usd)} по верхней ставке`;
+  return usd(null);
+}
 const periodTotal = period => period.total_usd === null ? "Неполная оценка" : usd(period.total_usd);
 const hours = value => `${numberFormat.format(value)} ч`;
 function trafficSize(bytes) {
@@ -101,7 +106,7 @@ function leaseRow(lease) {
     if (lease.traffic) {
       detail(list, "Получено из интернета", trafficSize(lease.traffic.ingress_bytes));
       detail(list, "Отправлено в интернет", trafficSize(lease.traffic.egress_bytes));
-      detail(list, "Исходящий трафик за месяц", usd(lease.traffic.estimated_usd));
+      detail(list, "Исходящий трафик за месяц", trafficCost(lease.traffic));
     }
     for (const op of lease.operations) {
       detail(list, actions[op.action] || op.action,
@@ -216,7 +221,7 @@ function render(data) {
     byId("traffic-month").textContent = usage.month;
     byId("traffic-in").textContent = trafficSize(usage.ingress_bytes);
     byId("traffic-out").textContent = trafficSize(usage.egress_bytes);
-    byId("traffic-cost").textContent = usd(usage.estimated_usd);
+    byId("traffic-cost").textContent = trafficCost(usage);
     const coverage = usage.measured_through
       ? `Данные до ${date(usage.measured_through)}. Аренд с измерениями входящего ${usage.measured_ingress} из ${usage.leases}, исходящего ${usage.measured_egress} из ${usage.leases}.`
       : "Измерения Google Cloud Monitoring ещё недоступны.";
