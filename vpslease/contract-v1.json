@@ -142,6 +142,11 @@
         "plan_id": {
           "type": "string",
           "format": "uuid"
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
         }
       },
       "required": [
@@ -704,6 +709,7 @@
     "ExitCreate": {
       "type": "object",
       "properties": {
+        "relay_idle_timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 3600, "default": 60},
         "ingress_id": {
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
@@ -745,7 +751,8 @@
       "properties": {
         "type": {
           "enum": [
-            "mvpn_mtls_v1"
+            "mvpn_mtls_v1",
+            "mvpn_mtls_relay_v1"
           ]
         },
         "generation": {
@@ -753,7 +760,8 @@
           "format": "uuid"
         },
         "addresses": {
-          "$ref": "#/$defs/IPSet"
+          "$ref": "#/$defs/IPSet",
+          "minProperties": 1
         },
         "port": {
           "type": "integer",
@@ -1059,13 +1067,8 @@
                 ]
               },
               "binding": {
-                "properties": {
-                  "addresses": {
-                    "required": [
-                      "ipv4"
-                    ]
-                  }
-                }
+                "if": {"properties": {"type": {"const": "mvpn_mtls_v1"}}},
+                "then": {"properties": {"addresses": {"required": ["ipv4"]}}}
               }
             }
           }
@@ -1100,13 +1103,8 @@
                 ]
               },
               "binding": {
-                "properties": {
-                  "addresses": {
-                    "required": [
-                      "ipv6"
-                    ]
-                  }
-                }
+                "if": {"properties": {"type": {"const": "mvpn_mtls_v1"}}},
+                "then": {"properties": {"addresses": {"required": ["ipv6"]}}}
               }
             }
           }
@@ -1142,14 +1140,8 @@
                 ]
               },
               "binding": {
-                "properties": {
-                  "addresses": {
-                    "required": [
-                      "ipv4",
-                      "ipv6"
-                    ]
-                  }
-                }
+                "if": {"properties": {"type": {"const": "mvpn_mtls_v1"}}},
+                "then": {"properties": {"addresses": {"required": ["ipv4", "ipv6"]}}}
               }
             }
           }
@@ -1279,6 +1271,11 @@
         "plan_id": {
           "type": "string",
           "format": "uuid"
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
         }
       },
       "required": [

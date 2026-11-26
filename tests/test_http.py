@@ -133,20 +133,30 @@ class HTTP(unittest.TestCase):
         self.assertEqual(self.request("PUT", base + key, "lab-test", req)[0], 202)
         self.assertEqual(self.request("GET", base + key, token)[0], 404)
 
-        req["market"] = "standard"
+        plan = json.loads(Path("examples/plan.json").read_text())
+        plan["allowed_markets"] = ["standard"]
+        status, chosen = self.request("POST", "/v1/lease-plans", token, plan)
+        self.assertEqual(status, 200, chosen)
+        req = {**chosen["candidates"][0]["request"], "comment": "Сборка релиза <build-42>"}
+        self.assertEqual(self.request("PUT", base + key, token, {**req, "comment": ""})[0], 400)
+        self.assertEqual(self.request("PUT", base + key, token, {**req, "comment": "x" * 501})[0], 400)
         first = self.request("PUT", base + key, token, req)
         self.assertEqual(first[0], 202, first)
         repeated = self.request("PUT", base + key, token, req)
         self.assertIn(repeated[0], (200, 202), repeated)
         ready = self.wait_for(base + key, token, "resource_ready")
         self.assertEqual(ready["resource"]["project_number"], "100000000003")
+        self.assertEqual(ready["request"]["comment"], req["comment"])
+        self.assertEqual(self.request("PUT", base + key, token, {**req, "comment": "Другая задача"})[0], 409)
         self.assertEqual(self.request("PUT", base + next_key, token, req)[1]["code"], "quota-exceeded")
 
         other = self.wait_for(base + key, "lab-test", "resource_ready")
         self.assertNotEqual(other["resource"]["instance_id"], ready["resource"]["instance_id"])
+        self.assertNotIn("comment", other["request"])
         self.assertIn(self.request("DELETE", base + key, token)[0], (200, 202))
         released = self.wait_for(base + key, token, "deleted")
         self.assertFalse(released["cleanup_pending"])
+        self.assertEqual(released["request"]["comment"], req["comment"])
         self.assertEqual(self.request("DELETE", base + key, token)[1], released)
         self.assertEqual(self.request("PUT", base + key, token, req)[1], released)
 

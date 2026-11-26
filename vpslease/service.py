@@ -139,7 +139,7 @@ class Service:
                 pid = req.get("plan_id")
                 if pid:
                     plan = db.execute("SELECT * FROM plans WHERE owner=? AND id=?", (owner, pid)).fetchone()
-                    selection = {k: v for k, v in req.items() if k not in ("expires_at", "bootstrap_ref")}
+                    selection = {k: v for k, v in req.items() if k not in ("expires_at", "bootstrap_ref", "comment")}
                     if (
                         not plan
                         or instant(plan["expires"]) <= now

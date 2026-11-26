@@ -36,6 +36,7 @@ class AdminTests(unittest.TestCase):
         self.group = str(uuid4())
         self.lease = str(uuid4())
         order = json.loads(Path("examples/lease.json").read_text())
+        order["comment"] = "Проверка <receiver> для сборки 42"
         self.service.put("lab", self.group, {
             "mode": "all_or_cleanup", "members": [{"lease_id": self.lease, "request": order}],
         }, True)
@@ -91,6 +92,7 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(snapshot["provider"]["ledger"], "simulator")
         lease = snapshot["lease_page"]["items"][0]
         self.assertEqual(lease["id"], self.lease)
+        self.assertEqual(lease["comment"], "Проверка <receiver> для сборки 42")
         self.assertEqual(lease["phase"], "deleting")
         self.assertEqual(lease["error_code"], "forbidden")
         self.assertEqual(lease["group_id"], self.group)
