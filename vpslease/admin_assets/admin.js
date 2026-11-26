@@ -2,206 +2,311 @@
 
 const byId = id => document.getElementById(id);
 const project = byId("project");
+const monthInput = byId("month");
 const refresh = byId("refresh");
 const operatingSystem = byId("catalog-os");
-let catalogOptions = [];
+const marketFilter = byId("catalog-market");
+const countryFilter = byId("catalog-country");
+const timeZone = "America/Los_Angeles";
+const dateFormat = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium", timeStyle: "short", timeZone: "UTC"});
+const monthFormat = new Intl.DateTimeFormat("ru-RU", {year: "numeric", month: "long", timeZone: "UTC"});
+const dayFormat = new Intl.DateTimeFormat("ru-RU", {day: "numeric", month: "short", timeZone: "UTC"});
+const numberFormat = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 6});
+const moneyFormat = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const statusText = {
   requested: "Принята", allocating: "Выделяется", resource_ready: "Готова", ready: "Готова",
   preempted: "Вытеснена", failed: "Ошибка", deleting: "Удаляется", deleted: "Удалена", partial: "Частично готова",
 };
+const eventText = {
+  requested: "Заявка принята", resource_ready: "VM готова", preempted: "Spot VM вытеснена",
+  failed: "Ошибка аренды", deleted: "Ресурсы освобождены",
+};
+const marketText = {spot: "Spot", standard: "Обычная VM"};
 const actions = {insert: "Создание VM", "delete-vm": "Удаление VM", "delete-disk": "Удаление диска"};
 const operationState = {planned: "Запланирована", sending: "Отправляется", pending: "В работе", done: "Завершена", error: "Ошибка"};
 const chargeNames = {disk: "Диск", ipv4: "IPv4", ipv6: "IPv6"};
-const dateFormat = new Intl.DateTimeFormat("ru-RU", {
-  dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
-});
-const numberFormat = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 6});
-const date = value => value ? `${dateFormat.format(new Date(value))} UTC` : "—";
-const usd = value => value === null || value === undefined ? "Нет оценки" : `$${numberFormat.format(Number(value))}`;
-function trafficCost(usage) {
-  if (usage.estimated_usd != null) return usd(usage.estimated_usd);
-  if (usage.upper_estimate_usd != null) return `${usd(usage.upper_estimate_usd)} по верхней ставке`;
-  return usd(null);
-}
-const periodTotal = period => period.total_usd === null ? "Неполная оценка" : usd(period.total_usd);
-const hours = value => `${numberFormat.format(value)} ч`;
-function trafficSize(bytes) {
-  if (bytes === null || bytes === undefined) return "Нет данных";
-  for (const [unit, divisor] of [["GiB", 1024 ** 3], ["MiB", 1024 ** 2], ["KiB", 1024], ["байт", 1]]) {
-    if (bytes >= divisor || divisor === 1) return `${numberFormat.format(bytes / divisor)} ${unit}`;
-  }
-}
-const archiveSize = value => Number.isFinite(value) ? `${numberFormat.format(value)} байт` : null;
+const pagesByName = {overview: "Обзор", leases: "Аренды", catalog: "Тарифы"};
+const date = value => value ? dateFormat.format(new Date(value)) + " UTC" : "—";
+const monthName = value => monthFormat.format(new Date(value + "-01T12:00:00Z"));
+const dayName = value => dayFormat.format(new Date(value + "T12:00:00Z"));
+const usd = value => value == null ? "Нет оценки" : "$" + numberFormat.format(Number(value));
+const summaryUsd = value => Number(value) >= 0.01 ? "$" + moneyFormat.format(Number(value)) : usd(value);
+const hours = value => numberFormat.format(value) + " ч";
+
+let snapshot;
+let view = "overview";
+let leaseTab = "work";
 let pages = {leases: 1, groups: 1};
 let activeRequest;
+let requestedProject = new URLSearchParams(location.search).get("project") || "";
+
+function currentMonth() {
+  const parts = new Intl.DateTimeFormat("en", {year: "numeric", month: "2-digit", timeZone}).formatToParts();
+  const month = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return month.year + "-" + month.month;
+}
+
+function validMonth(value) {
+  return /^(?:19[7-9][0-9]|[2-9][0-9]{3})-(?:0[1-9]|1[0-2])$/.test(value) && value <= currentMonth();
+}
+
+function stepMonth(offset) {
+  const value = new Date(monthInput.value + "-01T12:00:00Z");
+  value.setUTCMonth(value.getUTCMonth() + offset);
+  selectMonth(value.toISOString().slice(0, 7));
+}
 
 function element(tag, text, className) {
-  const result = document.createElement(tag);
-  if (text !== null && text !== undefined) result.textContent = text;
-  if (className) result.className = className;
-  return result;
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
 }
 
-function cell(primary, secondary, className) {
-  const result = element("td", primary, className);
-  if (secondary) result.append(element("span", secondary, "secondary"));
-  return result;
+function setText(id, value) {
+  byId(id).textContent = value;
 }
 
-function detail(parent, description, value) {
-  if (!value) return;
-  parent.append(element("dt", description), element("dd", value));
+function trafficSize(bytes) {
+  if (bytes == null) return "Нет данных";
+  for (const [name, unit] of [["GiB", 1024 ** 3], ["MiB", 1024 ** 2], ["KiB", 1024], ["байт", 1]]) {
+    if (bytes >= unit || unit === 1) return numberFormat.format(bytes / unit) + " " + name;
+  }
 }
 
-function description(primary, fill) {
-  const details = element("details");
-  const summary = element("summary", primary);
-  const list = element("dl");
-  fill(list);
+function trafficCost(usage) {
+  if (usage.estimated_usd != null) return usd(usage.estimated_usd);
+  if (usage.upper_estimate_usd != null) return usd(usage.upper_estimate_usd) + " по верхней ставке";
+  return usd(null);
+}
+
+function detail(list, label, value) {
+  if (value == null || value === "") return;
+  const field = element("div");
+  field.append(element("dt", label), element("dd", value));
+  list.append(field);
+}
+
+function more(className, summary, fill) {
+  const details = element("details", null, className);
+  const list = element("dl", null, "detail-grid");
   details.append(summary, list);
+  details.addEventListener("toggle", () => {
+    if (details.open && !list.hasChildNodes()) fill(list);
+  });
   return details;
 }
 
-function phaseCell(phase, subtitle) {
-  const result = cell(null, null);
-  result.append(element("span", statusText[phase] || phase, `phase ${phase}`));
-  if (subtitle) result.append(element("span", subtitle, "secondary"));
-  return result;
+function phase(phaseName) {
+  return element("span", statusText[phaseName] || phaseName, "phase " + phaseName);
 }
 
-function row(...cells) {
-  const result = element("tr");
-  result.append(...cells);
-  return result;
+function pair(primary, secondary, className = "record-name") {
+  const node = element("span", null, className);
+  node.append(element("strong", primary));
+  if (secondary) node.append(element("span", secondary, "secondary"));
+  return node;
 }
 
-function table(id, items, width, message, builder) {
-  const target = byId(id);
-  if (items.length) {
-    target.replaceChildren(...items.map(builder));
-  } else {
-    const empty = element("td", message, "empty");
-    empty.colSpan = width;
-    target.replaceChildren(row(empty));
-  }
+function list(id, items, empty, builder) {
+  byId(id).replaceChildren(...(items.length ? items.map(builder) : [element("p", empty, "empty")]));
 }
 
-function leaseRow(lease) {
-  const item = cell(null, null);
-  item.append(description(lease.id, list => {
-    detail(list, "Тестовый журнал", lease.journal);
-    detail(list, "Комментарий", lease.comment);
-    detail(list, "Профиль использования", lease.purpose);
-    detail(list, "Группа", lease.group_id);
-    detail(list, "Образ загрузочного диска", lease.image);
-    const archive = lease.estimate?.image_transfer;
-    detail(list, "Стартовый архив, ориентир", archiveSize(lease.archive_bytes) ?? archive?.basis);
-    if (archive) {
-      detail(list, "Историческая оценка источника архива", [usd(archive.amount), archive.source].filter(Boolean).join(" · "));
-    }
-    detail(list, "Числовой ID VM", lease.resource.instance_id);
-    detail(list, "Числовой ID диска", lease.resource.disk_id);
-    detail(list, "IPv4", lease.resource.addresses.ipv4);
-    detail(list, "IPv6", lease.resource.addresses.ipv6);
-    detail(list, "Оценка при создании", lease.hourly_usd !== null ? `${usd(lease.hourly_usd)}/ч` : null);
-    chargeDetails(list, lease.estimate?.hourly || []);
-    periodDetails(list, lease.estimate?.period);
-    if (lease.traffic) {
-      detail(list, "Получено из интернета", trafficSize(lease.traffic.ingress_bytes));
-      detail(list, "Отправлено в интернет", trafficSize(lease.traffic.egress_bytes));
-      detail(list, "Исходящий трафик за месяц", trafficCost(lease.traffic));
-    }
-    for (const op of lease.operations) {
-      detail(list, actions[op.action] || op.action,
-        [operationState[op.state] || op.state, op.operation || `requestId ${op.request_id}`].join(" · "));
-    }
-  }), element("span", lease.project, "secondary"));
-  item.querySelector("summary").classList.add("mono");
-  const issue = [lease.cleanup_pending ? "Очистка ожидается" : null, lease.error_code].filter(Boolean).join(" · ");
-  const location = lease.resource.zone || lease.location.zone || lease.location.region || "—";
-  const shape = [lease.machine_type, lease.market].filter(Boolean).join(" · ");
-  const period = lease.estimate?.period;
-  return row(item, phaseCell(lease.phase, issue), cell(location, lease.location.country, "mono"),
-    cell(lease.comment || lease.template_id || "—", lease.comment ? [lease.template_id, shape].filter(Boolean).join(" · ") : shape, "lease-profile"),
-    period ? cell(periodTotal(period), hours(period.duration_hours), "amount") : cell("—"),
-    cell(lease.expires_at ? date(lease.expires_at) : (lease.purpose ? "Без таймера" : "—"), null, "nowrap"),
-    cell(date(lease.updated_at), null, "nowrap"));
-}
-
-function groupRow(group) {
-  const counts = Object.entries(group.members_by_phase);
-  const participants = counts.reduce((sum, [, count]) => sum + count, 0);
-  const breakdown = counts.map(([phase, count]) => `${statusText[phase] || phase} ${count}`).join(" · ");
-  const period = group.period;
-  return row(cell(group.id, group.project, "mono"), phaseCell(group.phase, null),
-    cell(group.mode || "—", null, "mono"), cell(participants, breakdown),
-    period ? cell(periodTotal(period), hours(period.duration_hours), "amount") : cell("—"),
-    cell(date(group.updated_at), null, "nowrap"));
-}
-
-function projectRow(policy, provider) {
-  const payment = provider === "simulator" ? "Симуляция" : policy.paid_enabled ? "Оплата разрешена" : "Оплата запрещена";
-  return row(cell(policy.id, [policy.gcp_project, payment].filter(Boolean).join(" · ")),
-    cell(`${policy.quota_used} / ${policy.quota}`, "Занято / лимит", "amount"),
-    cell(usd(policy.max_hourly_usd), null, "amount"),
-    cell(`До ${numberFormat.format(policy.max_hours)} ч`, policy.default_ttl_seconds
-      ? `По умолчанию ${numberFormat.format(policy.default_ttl_seconds / 3600)} ч`
-      : "Тестовые аренды ограничены по умолчанию"),
-    cell([policy.markets.join(", "), policy.tiers.join(", ")].filter(Boolean).join(" · "),
-      [...policy.regions, ...policy.templates].join(", ")));
-}
-
-function chargeDetails(list, charges) {
+function chargeDetails(fields, charges) {
   let compute = 0;
   for (const charge of charges) {
     const name = charge.item === "compute" ? ["CPU", "RAM"][compute++] : chargeNames[charge.item] || charge.item;
-    detail(list, name, [usd(charge.amount), charge.source, date(charge.observed_at)].join(" · "));
+    detail(fields, name, [usd(charge.amount), charge.source, date(charge.observed_at)].join(" · "));
   }
 }
 
-function periodDetails(list, period) {
+function periodDetails(fields, period) {
   if (!period) return;
+  detail(fields, "Оценка за " + hours(period.duration_hours), usd(period.total_usd));
   const traffic = period.charges.find(charge => charge.item === "traffic");
-  const volume = period.egress_gib === null ? "Объём неизвестен" : `${numberFormat.format(period.egress_gib)} GiB`;
-  detail(list, "Исходящий трафик по плану", [volume, usd(traffic.amount), traffic.source, date(traffic.observed_at)].join(" · "));
+  if (traffic) {
+    const volume = period.egress_gib == null ? "Объём неизвестен" : numberFormat.format(period.egress_gib) + " GiB";
+    detail(fields, "Исходящий трафик по плану", [volume, usd(traffic.amount), traffic.source].join(" · "));
+  }
 }
 
-function optionRow(option) {
-  const amount = cell(null, null, "amount");
-  amount.append(description(usd(option.hourly_usd), list => {
-    if (option.os_label) detail(list, "Операционная система", option.os_label);
-    detail(list, "Образ загрузочного диска", option.image);
-    detail(list, "Стартовый архив, ориентир", archiveSize(option.archive_bytes));
-    chargeDetails(list, option.charges);
-    if (option.egress) {
-      const rate = option.egress.amount === undefined ? "Нет оценки" : `${usd(option.egress.amount)} / GiB`;
-      detail(list, "Исходящий трафик", [rate, option.egress.source, date(option.egress.observed_at)].join(" · "));
+function leaseCard(lease) {
+  const title = lease.comment || lease.template_id || lease.id;
+  const location = lease.resource.zone || lease.location.zone || lease.location.region || "—";
+  const context = [lease.machine_type, marketText[lease.market]].filter(Boolean).join(" · ");
+  const plan = lease.estimate?.period;
+  const summary = element("summary");
+  summary.append(pair(title, lease.project), phase(lease.phase), pair(location, context, "record-context"),
+    pair(plan ? usd(plan.total_usd) : lease.hourly_usd == null ? "—" : usd(lease.hourly_usd) + "/ч",
+      plan ? "По плану" : null, "record-amount amount"));
+  return more("record", summary, fields => {
+    detail(fields, "ID аренды", lease.id);
+    detail(fields, "Комментарий", lease.comment);
+    detail(fields, "Назначение и шаблон", [lease.purpose, lease.template_id].filter(Boolean).join(" · "));
+    detail(fields, "Тестовый журнал", lease.journal);
+    detail(fields, "Группа", lease.group_id);
+    detail(fields, "Обновлено", date(lease.updated_at));
+    detail(fields, "Окончание аренды", lease.expires_at ? date(lease.expires_at) : "Без таймера");
+    detail(fields, "Состояние очистки", lease.cleanup_pending ? "Очистка ожидается" : null);
+    detail(fields, "Ошибка", lease.error_code);
+    detail(fields, "Образ", lease.image);
+    const archive = lease.estimate?.image_transfer;
+    detail(fields, "Стартовый архив", lease.archive_bytes != null ? numberFormat.format(lease.archive_bytes) + " байт" : archive?.basis);
+    if (archive) detail(fields, "Историческая оценка источника архива", [usd(archive.amount), archive.source].filter(Boolean).join(" · "));
+    detail(fields, "Сеть", [lease.network.family, lease.network.tier?.toUpperCase()].filter(Boolean).join(" · "));
+    detail(fields, "IPv4", lease.resource.addresses.ipv4);
+    detail(fields, "IPv6", lease.resource.addresses.ipv6);
+    detail(fields, "ID VM", lease.resource.instance_id);
+    detail(fields, "ID диска", lease.resource.disk_id);
+    detail(fields, "Почасовая оценка при создании", lease.hourly_usd == null ? null : usd(lease.hourly_usd) + "/ч");
+    chargeDetails(fields, lease.estimate?.hourly || []);
+    periodDetails(fields, plan);
+    if (lease.traffic) {
+      detail(fields, "Входящий за месяц", trafficSize(lease.traffic.ingress_bytes));
+      detail(fields, "Исходящий за месяц", trafficSize(lease.traffic.egress_bytes));
+      detail(fields, "Оценка исходящего", trafficCost(lease.traffic));
     }
-  }));
-  const capacity = {unknown: "Проверяется при заказе", available: "Доступна", unavailable: "Недоступна"};
-  const evidence = {full_path: "Полный цикл проверен", preflight: "Проверено на чтение"};
-  return row(cell(`${option.geo.country} · ${option.geo.zone}`, option.subnet),
-    cell(option.machine_type, [option.os_label, option.template_id, option.project].filter(Boolean).join(" · ")),
-    cell(option.market, `${option.network.family} · ${option.network.tier.toUpperCase()}`),
-    cell(capacity[option.capacity] || option.capacity, evidence[option.evidence]), amount);
+    for (const op of lease.operations) {
+      detail(fields, actions[op.action] || op.action, [operationState[op.state] || op.state, op.operation || op.request_id].join(" · "));
+    }
+  });
 }
 
-function renderCatalog() {
-  const selection = operatingSystem.value;
-  const choices = new Map(catalogOptions.filter(option => option.os).map(option => [option.os, option.os_label]));
-  const all = element("option", "Все ОС");
-  all.value = "";
-  const names = [...choices].sort((a, b) => a[1].localeCompare(b[1], "ru"));
-  operatingSystem.replaceChildren(all, ...names.map(([id, name]) => {
-    const option = element("option", name);
-    option.value = id;
-    return option;
-  }));
-  operatingSystem.value = choices.has(selection) ? selection : "";
-  byId("catalog-os-label").hidden = choices.size === 0;
-  const options = catalogOptions.filter(o => !operatingSystem.value || o.os === operatingSystem.value);
-  byId("catalog-count").textContent = `${options.length} вариантов`;
-  table("catalog-rows", options, 5, "Для проекта нет разрешённых вариантов.", optionRow);
+function groupCard(group) {
+  const counts = Object.entries(group.members_by_phase);
+  const total = counts.reduce((sum, [, count]) => sum + count, 0);
+  const summary = element("summary");
+  summary.append(pair(group.id.slice(0, 8), group.project), phase(group.phase),
+    pair(total + " VM", null, "record-context"),
+    pair(group.period ? usd(group.period.total_usd) : "—", group.period ? "По плану" : null, "record-amount amount"));
+  return more("record", summary, fields => {
+    detail(fields, "ID группы", group.id);
+    detail(fields, "Режим", {partial: "Допускается частичная готовность", all_or_cleanup: "Очистить группу при сбое"}[group.mode] || group.mode);
+    detail(fields, "Обновлено", date(group.updated_at));
+    if (group.period) detail(fields, "Период плана", hours(group.period.duration_hours));
+    for (const [state, count] of counts) detail(fields, statusText[state] || state, count);
+  });
+}
+
+function policyCard(policy) {
+  const summary = element("summary");
+  summary.append(pair(policy.id, policy.gcp_project), element("span", policy.quota_used + " / " + policy.quota, "amount"),
+    pair(usd(policy.max_hourly_usd) + "/ч", "Лимит", "record-context"),
+    pair("До " + hours(policy.max_hours), null, "record-amount amount"));
+  return more("record", summary, fields => {
+    detail(fields, "Платный режим", policy.paid_enabled ? "Разрешён" : "Выключен");
+    detail(fields, "Срок по умолчанию", policy.default_ttl_seconds ? hours(policy.default_ttl_seconds / 3600) : null);
+    detail(fields, "Типы VM", policy.markets.map(market => marketText[market] || market).join(", "));
+    detail(fields, "Сетевой тариф", policy.tiers.join(", "));
+    detail(fields, "Регионы", policy.regions.join(", "));
+    detail(fields, "Шаблоны", policy.templates.join(", "));
+  });
+}
+
+function tariffCard(option) {
+  const article = element("article", null, "panel tariff-card");
+  const title = element("header", null, "tariff-head");
+  title.append(element("h3", option.geo.country + " · " + option.geo.zone), phase(option.market === "spot" ? "Spot" : "Обычная"));
+  const network = option.network.family.toUpperCase() + " · " + option.network.tier.toUpperCase() + " Tier";
+  const capacity = {unknown: "Наличие при заказе", available: "Доступна", unavailable: "Недоступна"};
+  const egress = option.egress?.amount == null ? "Нет ставки исходящего" : "Исходящий " + usd(option.egress.amount) + "/GiB";
+  const summary = element("summary", "Состав тарифа");
+  const details = more("tariff-detail", summary, fields => {
+    detail(fields, "Проект", option.project);
+    detail(fields, "Подсеть", option.subnet);
+    detail(fields, "Шаблон", option.template_id);
+    detail(fields, "Образ", option.image);
+    detail(fields, "Стартовый архив", option.archive_bytes == null ? null : numberFormat.format(option.archive_bytes) + " байт");
+    detail(fields, "Ёмкость", capacity[option.capacity]);
+    detail(fields, "Проверка", {full_path: "Полный цикл", preflight: "Проверено на чтение"}[option.evidence]);
+    chargeDetails(fields, option.charges);
+    if (option.egress) detail(fields, "Ставка исходящего", [egress, option.egress.source, date(option.egress.observed_at)].join(" · "));
+  });
+  article.append(title, element("p", [option.machine_type, option.os_label].filter(Boolean).join(" · "), "muted"),
+    element("p", usd(option.hourly_usd) + (option.hourly_usd == null ? "" : "/ч"), "tariff-price amount"),
+    element("p", network, "muted"), element("p", egress, "muted"), details);
+  return article;
+}
+
+function chart(activity) {
+  const target = byId("activity-chart");
+  const days = activity.days;
+  const peak = Math.max(0, ...days.flatMap(day => [day.requested, day.deleted]));
+  if (!peak) {
+    target.replaceChildren(element("p", "За этот месяц заявок и освобождений нет.", "chart-empty"));
+    return;
+  }
+  const plot = element("div", null, "chart-plot");
+  for (const day of days) {
+    const column = element("div", null, "chart-day");
+    if (day.requested || day.deleted) {
+      const label = dayName(day.day) + " · Заявки " + day.requested + " · Освобождения " + day.deleted;
+      column.title = label;
+      column.setAttribute("role", "img");
+      column.setAttribute("aria-label", label);
+      column.tabIndex = 0;
+    } else {
+      column.setAttribute("aria-hidden", "true");
+    }
+    for (const [name, count] of [["requested", day.requested], ["released", day.deleted]]) {
+      const bar = element("span", null, "bar " + name);
+      bar.style.height = (100 * count / peak) + "%";
+      column.append(bar);
+    }
+    plot.append(column);
+  }
+  const dates = element("div", null, "chart-dates");
+  const labels = new Set([days[0], days[Math.floor(days.length / 2)], days[days.length - 1]]);
+  dates.append(...[...labels].map(day => element("span", dayName(day.day))));
+  target.replaceChildren(plot, dates);
+}
+
+function renderOverview(data) {
+  const {period, traffic} = data;
+  const price = period.resources;
+  const testPrice = period.test_resources;
+  const usage = traffic || {};
+  setText("now-ready", data.current.ready);
+  setText("now-progress", data.current.in_progress);
+  setText("now-cleanup", data.totals.cleanup);
+  setText("now-slots", data.totals.reserved + " / " + data.current.quota);
+  setText("now-tests", data.current.test_reserved);
+  setText("metric-requested", period.activity.totals.requested);
+  setText("metric-deleted", period.activity.totals.deleted);
+  setText("metric-resources", summaryUsd(price.usd));
+  const coverage = price.estimated < price.leases ? "Неполная оценка" : "Оценка по журналу";
+  setText("metric-resource-note", testPrice.leases ? coverage + " · Тесты " + usd(testPrice.usd) : coverage);
+  setText("metric-egress", summaryUsd(usage.estimated_usd ?? usage.upper_estimate_usd));
+  setText("metric-egress-note", usage.estimated_usd != null ? "Оценка с бесплатным объёмом" :
+    usage.upper_estimate_usd != null ? "Оценка по верхней ставке" : "Нет оценки за период");
+  setText("traffic-in", trafficSize(usage.ingress_bytes));
+  setText("traffic-out", trafficSize(usage.egress_bytes));
+  const observed = usage.measured_through ? "Замеры до " + date(usage.measured_through) +
+    " · Исходящий: " + usage.measured_egress + " из " + usage.leases + " аренд" : "За этот месяц замеров нет.";
+  setText("traffic-observed", usage.access_denied ? observed + " · Отказ Cloud Monitoring" : observed);
+  setText("resource-coverage", "Рабочие ресурсы: оценено " + price.estimated + " из " + price.leases +
+    ". Расчёт использует время операций и ставки при заказе; счёт Google может отличаться.");
+  setText("test-cost", testPrice.leases ? "Тестовые VM, диски и IP: " + usd(testPrice.usd) +
+    " · оценено " + testPrice.estimated + " из " + testPrice.leases : "");
+  byId("test-cost").hidden = !testPrice.leases;
+  setText("egress-basis", "Трафик рабочего журнала. Верхняя ставка применяется до учёта бесплатного объёма.");
+  setText("activity-period", monthName(period.month) + " · Google Billing");
+  chart(period.activity);
+  const events = byId("events");
+  if (!period.activity.recent.length) {
+    events.replaceChildren(element("li", "Событий за этот месяц нет.", "empty"));
+  } else {
+    events.replaceChildren(...period.activity.recent.map(event => {
+      const line = element("li", null, "event");
+      const name = element("span");
+      name.append(element("span", eventText[event.phase], "event-label"),
+        element("span", [event.owner, event.zone, event.comment || event.lease.slice(0, 8)].filter(Boolean).join(" · "), "secondary"));
+      const dot = element("i", null, "event-dot " + event.phase);
+      dot.setAttribute("aria-hidden", "true");
+      line.append(dot, name, element("time", date(event.observed), "event-time"));
+      return line;
+    }));
+  }
 }
 
 function paginate(kind, id, page) {
@@ -219,51 +324,106 @@ function paginate(kind, id, page) {
     return control;
   };
   target.replaceChildren(button("Назад", page.number - 1, page.number <= 1),
-    element("span", `${page.number} из ${count}`, "muted"), button("Далее", page.number + 1, page.number >= count));
+    element("span", page.number + " из " + count, "muted"), button("Далее", page.number + 1, page.number >= count));
+}
+
+function renderLeases(data) {
+  setText("work-count", data.lease_page.total);
+  setText("test-count", data.test_leases.length);
+  setText("groups-count", data.group_page.total);
+  const warning = byId("test-leases-status");
+  warning.hidden = !data.test_ledgers_unavailable;
+  warning.textContent = "Тестовых журналов недоступно: " + data.test_ledgers_unavailable;
+  list("lease-rows", data.lease_page.items, "В этом месяце рабочих аренд нет.", leaseCard);
+  list("test-lease-rows", data.test_leases, "В этом месяце тестовых аренд нет.", leaseCard);
+  list("group-rows", data.group_page.items, "В этом месяце групп нет.", groupCard);
+  paginate("leases", "lease-pagination", data.lease_page);
+  paginate("groups", "group-pagination", data.group_page);
+}
+
+function selectOptions(control, values, empty, selected) {
+  const option = (value, label) => new Option(label, value);
+  control.replaceChildren(option("", empty), ...values.map(([value, label]) => option(value, label)));
+  control.value = values.some(([value]) => value === selected) ? selected : "";
+}
+
+function renderCatalog(data) {
+  const systems = new Map(data.options.filter(option => option.os).map(option => [option.os, option.os_label || option.os]));
+  const choices = [...systems].sort((a, b) => a[1].localeCompare(b[1], "ru"));
+  selectOptions(operatingSystem, choices, "Все ОС", operatingSystem.value);
+  byId("catalog-os-label").hidden = !choices.length;
+  const countries = [...new Set(data.options.map(option => option.geo.country))].sort();
+  selectOptions(countryFilter, countries.map(country => [country, country]), "Все страны", countryFilter.value);
+  byId("catalog-country-label").hidden = countries.length < 2;
+  const options = data.options.filter(option =>
+    (!countryFilter.value || option.geo.country === countryFilter.value) &&
+    (!operatingSystem.value || option.os === operatingSystem.value) &&
+    (!marketFilter.value || option.market === marketFilter.value));
+  options.sort((a, b) => (a.hourly_usd == null ? Infinity : Number(a.hourly_usd)) -
+    (b.hourly_usd == null ? Infinity : Number(b.hourly_usd)));
+  setText("catalog-count", "Конфигураций: " + options.length);
+  list("catalog-rows", options, "Нет конфигураций для выбранных фильтров.", tariffCard);
+  list("project-rows", data.projects, "У проекта нет действующей политики.", policyCard);
+}
+
+function updateSubtitle() {
+  setText("page-subtitle", view === "catalog" ? "Доступные конфигурации и текущие ставки" : monthName(monthInput.value));
+}
+
+function selectPage() {
+  const hash = location.hash.slice(1);
+  if (hash === "main") return;
+  if (hash === "groups") selectLeaseTab("groups");
+  view = hash === "groups" ? "leases" : hash === "projects" ? "catalog" : Object.hasOwn(pagesByName, hash) ? hash : "overview";
+  setText("page-title", pagesByName[view]);
+  byId("period-filter").hidden = view === "catalog";
+  updateSubtitle();
+  for (const section of document.querySelectorAll("[data-view]")) section.hidden = section.id !== view;
+  for (const link of document.querySelectorAll("[data-page]")) {
+    if (link.dataset.page === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  window.scrollTo(0, 0);
+}
+
+function selectLeaseTab(tab) {
+  leaseTab = tab;
+  for (const button of document.querySelectorAll("[data-lease-tab]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.leaseTab === leaseTab));
+  }
+  for (const section of document.querySelectorAll("[data-lease-list]")) section.hidden = section.dataset.leaseList !== leaseTab;
+}
+
+function reflectFilters() {
+  byId("previous-month").disabled = monthInput.value === monthInput.min;
+  byId("next-month").disabled = monthInput.value >= monthInput.max;
+  const query = new URLSearchParams({month: monthInput.value});
+  if (requestedProject) query.set("project", requestedProject);
+  history.replaceState(null, "", "?" + query + location.hash);
+  updateSubtitle();
+}
+
+function selectMonth(value) {
+  if (!validMonth(value)) {
+    monthInput.value = snapshot?.period.month || currentMonth();
+    return;
+  }
+  monthInput.value = value;
+  pages = {leases: 1, groups: 1};
+  reflectFilters();
+  load();
 }
 
 function render(data) {
-  const value = project.value;
-  project.replaceChildren(element("option", "Все проекты"), ...data.projects_available.map(id => element("option", id)));
-  project.options[0].value = "";
-  project.value = value;
-  const provider = data.provider.configured;
-  const providerLabel = provider === "gce" ? "Google Compute Engine" : "Симулятор";
-  const providerDetails = provider === "gce" ? (data.provider.paid_enabled ? "Платный режим настроен" : "Платный режим закрыт") : "Синтетические цены";
-  const mismatch = provider !== data.provider.ledger ? "Режим журнала отличается от конфигурации" : null;
-  byId("provider").textContent = [providerLabel, providerDetails, mismatch].filter(Boolean).join(" · ");
-  for (const name of ["reserved", "cleanup", "leases", "groups"]) byId(`metric-${name}`).textContent = data.totals[name];
-  byId("leases-count").textContent = data.lease_page.total;
-  byId("groups-count").textContent = data.group_page.total;
-  byId("catalog-note").textContent = "Оценка в час включает VM, диск и адреса. Исходящий интернет-трафик показан отдельно.";
-  byId("traffic-summary").hidden = !data.traffic;
-  if (data.traffic) {
-    const usage = data.traffic;
-    byId("traffic-month").textContent = usage.month;
-    byId("traffic-in").textContent = trafficSize(usage.ingress_bytes);
-    byId("traffic-out").textContent = trafficSize(usage.egress_bytes);
-    byId("traffic-cost").textContent = trafficCost(usage);
-    const coverage = usage.measured_through
-      ? `Данные до ${date(usage.measured_through)}. Аренд с измерениями входящего ${usage.measured_ingress} из ${usage.leases}, исходящего ${usage.measured_egress} из ${usage.leases}.`
-      : "Измерения Google Cloud Monitoring ещё недоступны.";
-    byId("traffic-observed").textContent = usage.access_denied ? `${coverage} Cloud Monitoring вернул отказ доступа.` : coverage;
-  }
-  const testLeases = data.test_leases ?? [];
-  const unavailable = data.test_ledgers_unavailable ?? 0;
-  byId("test-leases").hidden = !testLeases.length && !unavailable;
-  const testStatus = byId("test-leases-status");
-  testStatus.hidden = !unavailable;
-  testStatus.textContent = `Тестовых журналов недоступно: ${unavailable}`;
-  table("test-lease-rows", testLeases, 7, "Нет доступных записей тестовых аренд.", leaseRow);
-  table("lease-rows", data.lease_page.items, 7, "На этой странице пока нет аренд.", leaseRow);
-  table("group-rows", data.group_page.items, 6, "На этой странице пока нет групп.", groupRow);
-  table("project-rows", data.projects, 5, "Проекты не заданы.", p => projectRow(p, provider));
-  catalogOptions = data.options;
-  renderCatalog();
-  paginate("leases", "lease-pagination", data.lease_page);
-  paginate("groups", "group-pagination", data.group_page);
+  snapshot = data;
+  selectOptions(project, data.projects_available.map(name => [name, name]), "Все проекты", requestedProject);
+  const provider = data.provider.configured === "gce" ? "Google Compute Engine" : "Симулятор";
+  setText("provider", provider);
+  renderOverview(data);
+  renderLeases(data);
+  renderCatalog(data);
   byId("dashboard").hidden = false;
-  byId("notice").textContent = `Снимок ${date(data.updated_at)} · Только чтение`;
+  setText("notice", "Обновлено " + date(data.updated_at));
 }
 
 async function load() {
@@ -273,23 +433,63 @@ async function load() {
   refresh.disabled = true;
   const notice = byId("notice");
   notice.classList.remove("error");
-  const query = new URLSearchParams(pages);
-  if (project.value) query.set("project", project.value);
+  setText("notice", "Загрузка данных…");
+  const query = new URLSearchParams({...pages, month: monthInput.value});
+  if (requestedProject) query.set("project", requestedProject);
   try {
-    const response = await fetch(`/lease-admin/api/overview?${query}`, {signal: request.signal, cache: "no-store"});
+    const response = await fetch("/lease-admin/api/overview?" + query, {signal: request.signal, cache: "no-store"});
+    if (response.status === 400 && requestedProject && !snapshot) {
+      requestedProject = "";
+      reflectFilters();
+      return load();
+    }
     if (!response.ok) throw new Error(response.status);
-    render(await response.json());
+    const data = await response.json();
+    if (activeRequest === request) render(data);
   } catch (error) {
-    if (error.name !== "AbortError") {
-      notice.textContent = "Снимок недоступен. Повторите обновление или проверьте сеанс администратора.";
+    if (activeRequest === request && error.name !== "AbortError") {
+      notice.textContent = "Данные не обновились. Проверьте подключение и повторите запрос.";
       notice.classList.add("error");
+      byId("dashboard").hidden = true;
     }
   } finally {
     if (activeRequest === request) refresh.disabled = false;
   }
 }
 
-refresh.addEventListener("click", load);
-operatingSystem.addEventListener("change", renderCatalog);
-project.addEventListener("change", () => { pages = {leases: 1, groups: 1}; load(); });
+const initialMonth = new URLSearchParams(location.search).get("month");
+monthInput.max = currentMonth();
+monthInput.value = validMonth(initialMonth || "") ? initialMonth : currentMonth();
+refresh.addEventListener("click", () => {
+  monthInput.max = currentMonth();
+  reflectFilters();
+  load();
+});
+monthInput.addEventListener("change", () => selectMonth(monthInput.value));
+byId("previous-month").addEventListener("click", () => stepMonth(-1));
+byId("next-month").addEventListener("click", () => stepMonth(1));
+for (const control of [operatingSystem, marketFilter, countryFilter]) {
+  control.addEventListener("change", () => { if (snapshot) renderCatalog(snapshot); });
+}
+project.addEventListener("change", () => {
+  requestedProject = project.value;
+  pages = {leases: 1, groups: 1};
+  reflectFilters();
+  load();
+});
+for (const button of document.querySelectorAll("[data-lease-tab]")) {
+  button.addEventListener("click", () => selectLeaseTab(button.dataset.leaseTab));
+}
+for (const link of document.querySelectorAll("[data-page], .brand, .inline-link")) {
+  link.addEventListener("click", event => {
+    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (link.hash !== location.hash) history.pushState(null, "", location.search + link.hash);
+    selectPage();
+  });
+}
+window.addEventListener("hashchange", selectPage);
+window.addEventListener("popstate", selectPage);
+reflectFilters();
+selectPage();
 load();

@@ -152,6 +152,12 @@ archive size when known, and the estimate saved at order time. The sample
 systemd unit reads the working ledger and any test ledgers listed via
 `--test-ledger`.
 
+The overview separates current resource status from activity, traffic, and
+estimates for the selected billing month. Production and test resource costs
+are estimated from recorded operation times and the hourly rate saved when
+the lease was placed. The lease view shows records that overlapped the month
+and their current status. The tariffs view shows the current approved catalog.
+
 For GCE, the collector records measured inbound and outbound internet
 bytes using Cloud Monitoring. Incoming bytes, including archive and update
 downloads, are shown as statistics. Standard Tier outbound estimates apply

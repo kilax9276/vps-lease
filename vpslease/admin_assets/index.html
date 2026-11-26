@@ -8,93 +8,142 @@
   <script src="/lease-admin/assets/admin.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="frame topbar-content">
-      <a class="brand" href="/lease-admin/">VPS Lease</a>
-      <nav aria-label="Разделы панели">
-        <a href="#leases">Аренды</a><a href="#groups">Группы</a><a href="#projects">Проекты</a><a href="#catalog">Каталог и тарифы</a>
+  <a class="skip" href="#main">К содержанию</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">VL</span> VPS Lease</a>
+      <nav class="navigation" aria-label="Разделы панели">
+        <a href="#overview" data-page="overview" aria-current="page">Обзор</a>
+        <a href="#leases" data-page="leases">Аренды</a>
+        <a href="#catalog" data-page="catalog">Тарифы</a>
       </nav>
-    </div>
-  </header>
-  <main class="frame">
-    <div class="page-heading">
-      <div>
-        <h1>Аренда VPS</h1>
-        <p class="subtitle" id="provider">Загрузка состояния провайдера…</p>
+      <div class="sidebar-foot">
+        <span class="provider-dot" aria-hidden="true"></span>
+        <span id="provider">Загрузка…</span>
       </div>
-      <div class="toolbar">
-        <label for="project">Проект</label>
-        <select id="project"><option value="">Все проекты</option></select>
-        <button id="refresh" type="button">Обновить</button>
-      </div>
-    </div>
-    <p id="notice" role="status" aria-live="polite">Читаем журнал и политику аренды…</p>
-    <div id="dashboard" hidden>
-      <dl class="metrics">
-        <div><dt>Занятые слоты</dt><dd id="metric-reserved">—</dd></div>
-        <div><dt>Очистка ожидается</dt><dd id="metric-cleanup">—</dd></div>
-        <div><dt>Аренды в журнале</dt><dd id="metric-leases">—</dd></div>
-        <div><dt>Группы в журнале</dt><dd id="metric-groups">—</dd></div>
-      </dl>
+    </aside>
 
-      <section class="panel" id="traffic-summary" aria-labelledby="traffic-title" hidden>
-        <div class="section-heading"><h2 id="traffic-title">Интернет-трафик VPS Lease</h2><span id="traffic-month" class="muted"></span></div>
-        <dl class="metrics">
-          <div><dt>Входящий</dt><dd id="traffic-in">—</dd></div>
-          <div><dt>Исходящий</dt><dd id="traffic-out">—</dd></div>
-          <div><dt>Оценка исходящего</dt><dd id="traffic-cost">—</dd></div>
-        </dl>
-        <p class="section-note">Верхняя ставка применяется к измеренному исходящему трафику без учёта бесплатного объёма.</p>
-        <p class="section-note" id="traffic-observed"></p>
-      </section>
-
-      <section class="panel" id="leases" aria-labelledby="leases-title">
-        <div class="section-heading"><h2 id="leases-title">Аренды</h2><span id="leases-count" class="muted"></span></div>
-        <section id="test-leases" aria-labelledby="test-leases-title" hidden>
-          <div class="section-heading"><h3 id="test-leases-title">Тестовые аренды</h3></div>
-          <p class="section-note" id="test-leases-status" hidden></p>
-          <div class="table-scroll"><table>
-            <thead><tr><th scope="col">Аренда</th><th scope="col">Состояние</th><th scope="col">Размещение</th><th scope="col">Назначение и профиль</th><th scope="col">Оценка по плану</th><th scope="col">Срок</th><th scope="col">Обновлено</th></tr></thead>
-            <tbody id="test-lease-rows"></tbody>
-          </table></div>
-          <div class="section-heading"><h3>Рабочие аренды</h3></div>
-        </section>
-        <div class="table-scroll"><table>
-          <thead><tr><th scope="col">Аренда</th><th scope="col">Состояние</th><th scope="col">Размещение</th><th scope="col">Назначение и профиль</th><th scope="col">Оценка по плану</th><th scope="col">Срок</th><th scope="col">Обновлено</th></tr></thead>
-          <tbody id="lease-rows"></tbody>
-        </table></div>
-        <div class="pagination" id="lease-pagination" aria-label="Страницы аренд"></div>
-      </section>
-
-      <section class="panel" id="groups" aria-labelledby="groups-title">
-        <div class="section-heading"><h2 id="groups-title">Группы</h2><span id="groups-count" class="muted"></span></div>
-        <div class="table-scroll"><table>
-          <thead><tr><th scope="col">Группа</th><th scope="col">Состояние</th><th scope="col">Политика</th><th scope="col">Участники</th><th scope="col">Оценка по плану</th><th scope="col">Обновлено</th></tr></thead>
-          <tbody id="group-rows"></tbody>
-        </table></div>
-        <div class="pagination" id="group-pagination" aria-label="Страницы групп"></div>
-      </section>
-
-      <section class="panel" id="projects" aria-labelledby="projects-title">
-        <div class="section-heading"><h2 id="projects-title">Проекты и лимиты</h2></div>
-        <div class="table-scroll"><table>
-          <thead><tr><th scope="col">Проект</th><th scope="col">Квота</th><th scope="col">Лимит в час</th><th scope="col">Ограничение срока</th><th scope="col">Разрешённая политика</th></tr></thead>
-          <tbody id="project-rows"></tbody>
-        </table></div>
-      </section>
-
-      <section class="panel" id="catalog" aria-labelledby="catalog-title">
-        <div class="section-heading"><h2 id="catalog-title">Каталог и тарифы</h2><span class="muted" id="catalog-count"></span>
-          <label for="catalog-os" id="catalog-os-label" hidden>Операционная система <select id="catalog-os"></select></label>
+    <main id="main" class="workspace">
+      <header class="page-header">
+        <div>
+          <h1 id="page-title">Обзор</h1>
+          <p id="page-subtitle" class="subtitle"></p>
         </div>
-        <p class="section-note" id="catalog-note"></p>
-        <div class="table-scroll"><table>
-          <thead><tr><th scope="col">Размещение</th><th scope="col">Размер и профиль</th><th scope="col">Рынок и сеть</th><th scope="col">Доступность</th><th scope="col">Оценка в час</th></tr></thead>
-          <tbody id="catalog-rows"></tbody>
-        </table></div>
-      </section>
-    </div>
-    <noscript>Для просмотра актуального журнала включите JavaScript.</noscript>
-  </main>
+        <div class="filters">
+          <label class="filter">Проект
+            <select id="project"><option value="">Все проекты</option></select>
+          </label>
+          <div class="filter" id="period-filter">
+            <label for="month">Период</label>
+            <div class="month-control">
+              <button type="button" id="previous-month" aria-label="Предыдущий месяц">‹</button>
+              <input id="month" type="month" min="1970-01" required>
+              <button type="button" id="next-month" aria-label="Следующий месяц">›</button>
+            </div>
+          </div>
+          <button type="button" id="refresh" class="refresh">Обновить</button>
+        </div>
+      </header>
+      <p id="notice" class="notice" role="status" aria-live="polite">Загрузка данных…</p>
+
+      <div id="dashboard" hidden>
+        <section id="overview" data-view aria-labelledby="page-title">
+          <section class="status-strip" aria-label="Текущее состояние">
+            <div class="status-heading"><span class="provider-dot"></span><strong>Сейчас</strong></div>
+            <dl class="status-metrics">
+              <div><dt>Готовы</dt><dd id="now-ready"></dd></div>
+              <div><dt>Создаются</dt><dd id="now-progress"></dd></div>
+              <div><dt>На очистке</dt><dd id="now-cleanup"></dd></div>
+              <div><dt>Слоты заняты</dt><dd id="now-slots"></dd></div>
+              <div><dt>Тестовых слотов</dt><dd id="now-tests"></dd></div>
+            </dl>
+            <a class="inline-link" href="#leases">К арендам <span aria-hidden="true">→</span></a>
+          </section>
+
+          <dl class="kpis">
+            <div class="kpi"><dt>Заявки</dt><dd id="metric-requested"></dd><dd class="kpi-note">За выбранный месяц</dd></div>
+            <div class="kpi"><dt>Освобождено</dt><dd id="metric-deleted"></dd><dd class="kpi-note">Очистка подтверждена</dd></div>
+            <div class="kpi cost-kpi"><dt>VM, диски и IP</dt><dd id="metric-resources"></dd><dd class="kpi-note" id="metric-resource-note"></dd></div>
+            <div class="kpi cost-kpi"><dt>Исходящий трафик</dt><dd id="metric-egress"></dd><dd class="kpi-note" id="metric-egress-note"></dd></div>
+          </dl>
+
+          <div class="overview-grid">
+            <section class="panel" aria-labelledby="activity-title">
+              <header class="panel-heading">
+                <div><h2 id="activity-title">Активность</h2><p id="activity-period" class="muted"></p></div>
+                <div class="legend" aria-label="Обозначения">
+                  <span><i class="legend-dot requested"></i>Заявки</span>
+                  <span><i class="legend-dot released"></i>Освобождения</span>
+                </div>
+              </header>
+              <div id="activity-chart" class="chart"></div>
+            </section>
+
+            <section class="panel traffic-panel" aria-labelledby="traffic-title">
+              <header class="panel-heading"><h2 id="traffic-title">Трафик</h2></header>
+              <dl class="traffic-stats">
+                <div><dt>↓ Входящий</dt><dd id="traffic-in"></dd></div>
+                <div><dt>↑ Исходящий</dt><dd id="traffic-out"></dd></div>
+              </dl>
+              <p class="panel-note" id="traffic-observed"></p>
+              <details class="cost-details">
+                <summary>Как считается стоимость</summary>
+                <p id="resource-coverage"></p>
+                <p id="test-cost"></p>
+                <p id="egress-basis"></p>
+              </details>
+            </section>
+          </div>
+
+          <section class="panel events-panel" aria-labelledby="events-title">
+            <header class="panel-heading"><h2 id="events-title">Последние события</h2></header>
+            <ul class="event-list" id="events"></ul>
+          </section>
+        </section>
+
+        <section id="leases" data-view aria-labelledby="page-title" hidden>
+          <div class="section-toolbar">
+            <div class="segmented" role="group" aria-label="Вид аренд">
+              <button type="button" data-lease-tab="work" aria-pressed="true">Рабочие <span id="work-count"></span></button>
+              <button type="button" data-lease-tab="test" aria-pressed="false">Тестовые <span id="test-count"></span></button>
+              <button type="button" data-lease-tab="groups" aria-pressed="false">Группы <span id="groups-count"></span></button>
+            </div>
+            <p class="muted">Записи за выбранный месяц · Статус сейчас</p>
+          </div>
+          <section class="panel list-panel" data-lease-list="work" aria-label="Рабочие аренды">
+            <div id="lease-rows" class="records"></div>
+            <div class="pagination" id="lease-pagination" aria-label="Страницы аренд"></div>
+          </section>
+          <section class="panel list-panel" data-lease-list="test" aria-label="Тестовые аренды" hidden>
+            <p class="panel-note" id="test-leases-status" hidden></p>
+            <div id="test-lease-rows" class="records"></div>
+          </section>
+          <section class="panel list-panel" data-lease-list="groups" aria-label="Группы" hidden>
+            <div id="group-rows" class="records"></div>
+            <div class="pagination" id="group-pagination" aria-label="Страницы групп"></div>
+          </section>
+        </section>
+
+        <section id="catalog" data-view aria-labelledby="page-title" hidden>
+          <div class="section-toolbar">
+            <p id="catalog-count" class="muted"></p>
+            <div class="catalog-filters">
+              <label class="filter" id="catalog-country-label" hidden>Страна <select id="catalog-country"></select></label>
+              <label class="filter" id="catalog-os-label" for="catalog-os" hidden>ОС <select id="catalog-os"></select></label>
+              <label class="filter" for="catalog-market">Тип VM
+                <select id="catalog-market"><option value="">Все типы</option><option value="spot">Spot</option><option value="standard">Обычные</option></select>
+              </label>
+            </div>
+          </div>
+          <div id="catalog-rows" class="tariff-grid"></div>
+          <section class="panel policies" aria-labelledby="policies-title">
+            <header class="panel-heading"><h2 id="policies-title">Проекты и лимиты</h2></header>
+            <div id="project-rows" class="records"></div>
+          </section>
+        </section>
+      </div>
+      <noscript>Для просмотра панели включите JavaScript.</noscript>
+    </main>
+  </div>
 </body>
 </html>

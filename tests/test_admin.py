@@ -3,10 +3,12 @@ import json
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from decimal import Decimal
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from vpslease.admin import HEADER, PREFIX, Handler, private_address
@@ -146,6 +148,40 @@ class AdminTests(unittest.TestCase):
                          (test_id, "resource_ready", "trial-standard"))
         self.assertEqual(test_row["comment"], "Тестовая аренда")
         self.assertEqual(json.loads(self.request(PREFIX + "api/overview?project=spotbridge2")[2])["test_leases"], [])
+
+    def test_month_filters_history_traffic_and_estimate_at_billing_boundary(self):
+        history_id = str(uuid4())
+        config = json.loads(self.config_path.read_text())
+        config.update(provider="gce", verified_options=[])
+        self.config_path.write_text(json.dumps(config))
+        created = "2026-11-01T06:00:00.000000Z"
+        ready = "2026-11-01T06:30:00.000000Z"
+        released = "2026-11-01T07:30:00.000000Z"
+        with transaction(self.service.path) as db:
+            db.execute("INSERT INTO leases(owner,id,phase,updated,request,hourly) VALUES(?,?,?,?,?,?)",
+                       ("lab", history_id, "requested", created, '{"comment":"Оплата по месяцам"}', "0.01"))
+            db.execute("UPDATE leases SET phase='resource_ready', vm_id='42', updated=?,revision=2 WHERE id=?",
+                       (ready, history_id))
+            db.execute("UPDATE leases SET phase='deleted',updated=?,revision=3 WHERE id=?", (released, history_id))
+        traffic = self.config_path.parent / "traffic"
+        traffic.mkdir()
+        (traffic / "2026-10.json").write_text(json.dumps(dict(measured_through=created, leases=[
+            dict(owner="lab", lease_id=history_id, ingress_bytes=17, egress_bytes=29, estimated_usd=None, errors={}),
+        ])))
+        with patch("vpslease.admin.utc", return_value=datetime(2026, 11, 2, 12, tzinfo=timezone.utc)):
+            status, _, body = self.request(PREFIX + "api/overview?project=lab&month=2026-10")
+            self.assertEqual(status, 200)
+            october = json.loads(body)
+            november = json.loads(self.request(PREFIX + "api/overview?project=lab&month=2026-11")[2])
+            self.assertEqual(self.request(PREFIX + "api/overview?month=2026-12")[0], 400)
+        self.assertEqual(october["period"]["activity"]["totals"], dict(requested=1, deleted=0))
+        self.assertEqual(november["period"]["activity"]["totals"], dict(requested=0, deleted=1))
+        self.assertEqual(october["period"]["resources"]["usd"], "0.005000")
+        self.assertEqual(november["period"]["resources"]["usd"], "0.005000")
+        self.assertEqual(october["totals"], november["totals"])
+        self.assertEqual([lease["id"] for lease in october["lease_page"]["items"]], [history_id])
+        self.assertEqual(october["lease_page"]["items"][0]["traffic"]["egress_bytes"], 29)
+        self.assertEqual(november["traffic"], {"month": "2026-11"})
 
     def test_deployed_projection_pagination_and_secrets(self):
         status, headers, data = self.request(PREFIX + "api/overview?project=lab")
