@@ -89,6 +89,7 @@ function table(id, items, width, message, builder) {
 function leaseRow(lease) {
   const item = cell(null, null);
   item.append(description(lease.id, list => {
+    detail(list, "Тестовый журнал", lease.journal);
     detail(list, "Комментарий", lease.comment);
     detail(list, "Профиль использования", lease.purpose);
     detail(list, "Группа", lease.group_id);
@@ -247,6 +248,13 @@ function render(data) {
       : "Измерения Google Cloud Monitoring ещё недоступны.";
     byId("traffic-observed").textContent = usage.access_denied ? `${coverage} Cloud Monitoring вернул отказ доступа.` : coverage;
   }
+  const testLeases = data.test_leases ?? [];
+  const unavailable = data.test_ledgers_unavailable ?? 0;
+  byId("test-leases").hidden = !testLeases.length && !unavailable;
+  const testStatus = byId("test-leases-status");
+  testStatus.hidden = !unavailable;
+  testStatus.textContent = `Тестовых журналов недоступно: ${unavailable}`;
+  table("test-lease-rows", testLeases, 7, "Нет доступных записей тестовых аренд.", leaseRow);
   table("lease-rows", data.lease_page.items, 7, "На этой странице пока нет аренд.", leaseRow);
   table("group-rows", data.group_page.items, 6, "На этой странице пока нет групп.", groupRow);
   table("project-rows", data.projects, 5, "Проекты не заданы.", p => projectRow(p, provider));

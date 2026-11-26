@@ -56,6 +56,7 @@ class AdminTests(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.proxy_token = b"admin-proxy-fixture"
         server.config_path, server.state_path = path, root
+        self.server = server
         self.config_path = path
         self.port = server.server_port
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -115,6 +116,36 @@ class AdminTests(unittest.TestCase):
         self.assertIsNone(overall["estimated_usd"])
         self.assertIsNone(overall["upper_estimate_usd"])
         self.assertEqual(overall["measured_egress"], 1)
+
+    def test_separate_test_ledgers_show_current_leases_in_the_admin(self):
+        root = self.config_path.parent
+        test_state = root / "trial-standard"
+        test_state.mkdir()
+        config = json.loads(self.config_path.read_text())
+        provider = Simulator(test_state / "simulator.sqlite")
+        service = Service(test_state / "leases.sqlite", config, provider)
+        request = {k: v for k, v in self.candidate["request"].items() if k != "plan_id"}
+        test_id = str(uuid4())
+        service.put("lab", test_id, {**request, "comment": "Тестовая аренда"})
+        for _ in range(9):
+            Worker(service).tick()
+
+        damaged = root / "trial-damaged"
+        damaged.mkdir()
+        (damaged / "leases.sqlite").write_text("not an SQLite ledger")
+        self.server.test_ledgers = [str(root / "trial-*" / "leases.sqlite"), str(root / "leases.sqlite")]
+
+        status, _, body = self.request(PREFIX + "api/overview?project=lab")
+        self.assertEqual(status, 200)
+        response = json.loads(body)
+        self.assertEqual(response["totals"]["leases"], 1)
+        self.assertEqual(response["lease_page"]["items"][0]["id"], self.lease)
+        self.assertEqual(response["test_ledgers_unavailable"], 1)
+        test_row, = response["test_leases"]
+        self.assertEqual((test_row["id"], test_row["phase"], test_row["journal"]),
+                         (test_id, "resource_ready", "trial-standard"))
+        self.assertEqual(test_row["comment"], "Тестовая аренда")
+        self.assertEqual(json.loads(self.request(PREFIX + "api/overview?project=spotbridge2")[2])["test_leases"], [])
 
     def test_deployed_projection_pagination_and_secrets(self):
         status, headers, data = self.request(PREFIX + "api/overview?project=lab")

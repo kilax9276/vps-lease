@@ -9,6 +9,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from decimal import Decimal
+from glob import glob
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,6 +59,36 @@ def lease_view(db, row):
     )
 
 
+def lease_rows(db, where, parameters, limit=PER_PAGE, offset=0):
+    return [lease_view(db, row) for row in db.execute(
+        f"SELECT id,owner,gid,phase,updated,deadline,hourly,request,resource,vm_id,disk_id,error, "
+        f"json_extract(spec,'$.zone') AS actual_zone, json_extract(spec,'$.image') AS image, "
+        f"json_extract(spec,'$.estimate') AS estimate, json_extract(spec,'$.archive_bytes') AS archive_bytes FROM leases "
+        f"WHERE {where} ORDER BY (phase='deleted'),updated DESC,id LIMIT ? OFFSET ?",
+        (*parameters, limit, offset),
+    )]
+
+
+def test_leases_view(patterns, production_ledger, project):
+    paths = {Path(filename).resolve() for pattern in patterns for filename in glob(pattern)}
+    leases, owners, unavailable = [], set(), 0
+    where, parameters = ("owner=?", (project,)) if project else ("1", ())
+    for path in sorted(paths - {production_ledger}):
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.5)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                records = lease_rows(db, where, parameters, limit=-1)
+                owners.update(row[0] for row in db.execute("SELECT DISTINCT owner FROM leases"))
+        except (sqlite3.Error, ValueError, TypeError):
+            unavailable += 1
+            continue
+        leases.extend(dict(row, journal=path.parent.name) for row in records)
+    leases.sort(key=lambda row: row["updated_at"], reverse=True)
+    leases.sort(key=lambda row: row["phase"] == "deleted")
+    return leases, owners, unavailable
+
+
 def group_view(db, row):
     members = db.execute(
         "SELECT phase,json_extract(spec,'$.estimate.period') AS period FROM leases WHERE owner=? AND gid=?",
@@ -105,19 +136,21 @@ def traffic_view(state_path, owners, now):
         return dict(month=month), {}
 
 
-def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
+def overview(config_path, state_path, project=None, lease_page=1, group_page=1, test_ledgers=()):
     config = json.loads(config_path.read_text())
     policies = config["projects"]
     tariffs_file = config_path.parent / config["tariffs_file"] if "tariffs_file" in config else None
     config = prices.with_tariffs(config, tariffs_file)
     now = utc()
-    source = (state_path / "leases.sqlite").resolve().as_uri() + "?mode=ro"
+    ledger = (state_path / "leases.sqlite").resolve()
+    tests, test_owners, unavailable = test_leases_view(test_ledgers, ledger, project)
+    source = ledger.as_uri() + "?mode=ro"
     with closing(sqlite3.connect(source, uri=True, timeout=3)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         backend = db.execute("SELECT provider FROM store_identity").fetchone()
         recorded_owners = {row[0] for row in db.execute("SELECT owner FROM leases UNION SELECT owner FROM groups_")}
-        projects_available = sorted(recorded_owners | policies.keys())
+        projects_available = sorted(recorded_owners | policies.keys() | test_owners)
         if project is not None and project not in projects_available:
             raise ValueError("Unknown project")
         owners = [project] if project else projects_available
@@ -127,13 +160,7 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
             f"WHERE {where} GROUP BY owner,phase", owners,
         ))
         groups = db.execute(f"SELECT COUNT(*) FROM groups_ WHERE {where}", owners).fetchone()[0]
-        leases = [lease_view(db, row) for row in db.execute(
-            f"SELECT id,owner,gid,phase,updated,deadline,hourly,request,resource,vm_id,disk_id,error, "
-            f"json_extract(spec,'$.zone') AS actual_zone, json_extract(spec,'$.image') AS image, "
-            f"json_extract(spec,'$.estimate') AS estimate, json_extract(spec,'$.archive_bytes') AS archive_bytes FROM leases "
-            f"WHERE {where} ORDER BY (phase='deleted'),updated DESC,id LIMIT ? OFFSET ?",
-            (*owners, PER_PAGE, (lease_page - 1) * PER_PAGE),
-        )]
+        leases = lease_rows(db, where, owners, offset=(lease_page - 1) * PER_PAGE)
         group_rows = [group_view(db, row) for row in db.execute(
             f"SELECT id,owner,mode,updated,removing FROM groups_ WHERE {where} ORDER BY updated DESC,id LIMIT ? OFFSET ?",
             (*owners, PER_PAGE, (group_page - 1) * PER_PAGE),
@@ -182,6 +209,7 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
                       price_max_age_seconds=config.get("price_max_age_seconds")),
         totals=dict(leases=total_leases, reserved=sum(in_quota.values()), cleanup=pending, groups=groups),
         traffic=traffic,
+        test_leases=tests, test_ledgers_unavailable=unavailable,
         lease_page=dict(number=lease_page, size=PER_PAGE, total=total_leases, items=leases),
         group_page=dict(number=group_page, size=PER_PAGE, total=groups, items=group_rows),
     )
@@ -237,7 +265,8 @@ class Handler(BaseHTTPRequestHandler):
                 page, group = (int(params.get(key, [1])[0]) for key in ("leases", "groups"))
                 if not (1 <= page <= 100000 and 1 <= group <= 100000):
                     raise ValueError("Invalid page")
-                data = overview(self.server.config_path, self.server.state_path, params.get("project", [None])[0], page, group)
+                data = overview(self.server.config_path, self.server.state_path, params.get("project", [None])[0],
+                                page, group, getattr(self.server, "test_ledgers", ()))
             except (sqlite3.Error, OSError, KeyError, json.JSONDecodeError):
                 self.json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "snapshot-unavailable"})
             except ValueError:
@@ -254,6 +283,8 @@ def main():
     parser = argparse.ArgumentParser(description="VPS Lease read-only admin")
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("--test-ledger", action="append", default=[], metavar="GLOB",
+                        help="Read leases from matching test SQLite ledgers")
     parser.add_argument("--bind", type=private_address, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8722)
     args = parser.parse_args()
@@ -263,6 +294,7 @@ def main():
     with ThreadingHTTPServer((args.bind, args.port), Handler) as server:
         server.proxy_token = secret.encode("ascii")
         server.config_path, server.state_path = args.config, args.state
+        server.test_ledgers = args.test_ledger
         server.serve_forever()
 
 

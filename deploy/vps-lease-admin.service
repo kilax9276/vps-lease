@@ -9,7 +9,7 @@ Group=vps-lease
 WorkingDirectory=/var/www/vps-lease
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=/etc/vps-lease/admin.env
-ExecStart=/usr/bin/python3 -m vpslease.admin --config /etc/vps-lease/production.json --state /var/lib/vps-lease --bind 127.0.0.1 --port 8722
+ExecStart=/usr/bin/python3 -m vpslease.admin --config /etc/vps-lease/production.json --state /var/lib/vps-lease --bind 127.0.0.1 --port 8722 --test-ledger /var/lib/vps-lease-canary/leases.sqlite --test-ledger /var/lib/vps-lease-standard-*/leases.sqlite
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
