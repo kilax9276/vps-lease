@@ -2,7 +2,9 @@ import fcntl
 import json
 import logging
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from .common import instant, stamp
@@ -19,17 +21,30 @@ class Worker:
         self.service = service
         self.provider = service.provider
 
-    def tick(self):
+    @contextmanager
+    def _locked(self):
         ledger = Path(self.service.path).resolve()
         # Only the worker owns operation transitions, including across service processes.
         with ledger.with_name(ledger.name + ".reconcile.lock").open("ab") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return
-            self._tick()
+                yield False
+            else:
+                yield True
 
-    def _tick(self):
+    def tick(self):
+        with self._locked() as acquired:
+            if not acquired:
+                return
+            batches = self._batches()
+            if len(batches) <= 1:
+                self._reconcile_batch(next(iter(batches.values()), ()))
+                return
+            with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_BATCHES) as pool:
+                list(pool.map(self._reconcile_batch, batches.values()))
+
+    def _batches(self):
         with transaction(self.service.path, False) as db:
             rows = db.execute(
                 """SELECT l.owner,l.id,CASE WHEN g.mode='all_or_cleanup' THEN l.gid END
@@ -41,14 +56,12 @@ class Worker:
             # One member can trigger rollback before the next member advances.
             batch_id = (owner, "group", rollback_group) if rollback_group else (owner, "lease", key)
             batches.setdefault(batch_id, []).append((owner, key))
-        if len(batches) <= 1:
-            self._reconcile_batch(next(iter(batches.values()), ()))
-            return
-        with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_BATCHES) as pool:
-            list(pool.map(self._reconcile_batch, batches.values()))
+        return batches
 
-    def _reconcile_batch(self, keys):
+    def _reconcile_batch(self, keys, stop=None):
         for owner, key in keys:
+            if stop is not None and stop.is_set():
+                return
             with transaction(self.service.path) as db:
                 row = self.service._row(db, owner, key)
                 now = self.service.now()
@@ -78,10 +91,38 @@ class Worker:
     def run(self, stop, interval):
         while not stop.is_set():
             try:
-                self.tick()
+                with self._locked() as acquired:
+                    if acquired:
+                        self._run_batches(stop, interval)
             except Exception:
                 logging.exception("Reconciliation pass interrupted")
             stop.wait(interval)
+
+    def _run_batches(self, stop, interval):
+        active = {}
+        queue = OrderedDict()
+        with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_BATCHES) as pool:
+            while not stop.is_set():
+                for key, job in tuple(active.items()):
+                    if job.done():
+                        del active[key]
+                        try:
+                            job.result()
+                        except Exception:
+                            logging.exception("Lease reconciliation interrupted")
+                batches = self._batches()
+                for key in tuple(queue):
+                    if key not in batches:
+                        del queue[key]
+                for key in batches:
+                    queue.setdefault(key, None)
+                for key in tuple(queue):
+                    if len(active) >= MAX_CONCURRENT_BATCHES or stop.is_set():
+                        break
+                    if key not in active:
+                        active[key] = pool.submit(self._reconcile_batch, batches[key], stop)
+                        queue.move_to_end(key)
+                stop.wait(interval)
 
     def _operation(self, db, row, action):
         return db.execute(

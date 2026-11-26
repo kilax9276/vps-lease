@@ -2,6 +2,7 @@ import copy
 import json
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -53,6 +54,13 @@ class Lifecycle(unittest.TestCase):
     def ticks(self, count=15):
         for _ in range(count):
             self.w.tick()
+
+    def wait_for(self, predicate):
+        deadline = time.monotonic() + 4
+        while not predicate():
+            if time.monotonic() >= deadline:
+                self.fail("Reconciliation did not reach the expected state")
+            time.sleep(0.02)
 
     def phase(self, phase):
         view = self.get()
@@ -186,6 +194,69 @@ class Lifecycle(unittest.TestCase):
         released = self.s.get("spotbridge2", remove)
         self.assertEqual(released["phase"], "deleted")
         self.assertFalse(released["cleanup_pending"])
+
+    def test_run_confirms_other_leases_before_slow_read_and_holds_lock_during_shutdown(self):
+        self.put()
+        request = {**self.req, "purpose": "exit", "template_id": "mvpn-exit-v1"}
+        remove, create, after_stop = uid(), uid(), uid()
+        self.s.put("spotbridge2", remove, request)
+        self.ticks()
+
+        started, respond, stop = threading.Event(), threading.Event(), threading.Event()
+        original_get = self.p.get
+
+        def delayed_get(spec, kind):
+            if spec["lease"] == self.key:
+                started.set()
+                self.assertTrue(respond.wait(8))
+            return original_get(spec, kind)
+
+        with patch.object(self.p, "get", side_effect=delayed_get), ThreadPoolExecutor(2) as pool:
+            worker = pool.submit(self.w.run, stop, 0.025)
+            try:
+                self.assertTrue(started.wait(2))
+                self.s.delete("spotbridge2", remove)
+                self.s.delete("spotbridge2", remove)
+                self.s.put("spotbridge2", create, request)
+                self.wait_for(lambda: self.s.get("spotbridge2", remove)["phase"] == "deleted")
+                self.wait_for(lambda: self.s.get("spotbridge2", create)["phase"] == "resource_ready")
+                with transaction(self.s.path, False) as db:
+                    spec = json.loads(self.s._row(db, "spotbridge2", remove)["spec"])
+                for kind in ("instances", "disks"):
+                    self.assertIsNone(self.p.get(spec, kind))
+                with transaction(self.p.path, False) as db:
+                    actions = db.execute(
+                        "SELECT action FROM ops WHERE json_extract(spec,'$.lease')=? ORDER BY action", (remove,),
+                    ).fetchall()
+                self.assertEqual([row[0] for row in actions], ["delete-disk", "delete-vm", "insert"])
+                self.assertFalse(self.s.get("spotbridge2", remove)["cleanup_pending"])
+                self.assertFalse(respond.is_set())
+
+                stop.set()
+                self.s.put("spotbridge2", after_stop, request)
+                pool.submit(Worker(self.s).tick).result(timeout=2)
+                self.assertFalse(worker.done())
+                self.assertEqual(self.s.get("spotbridge2", after_stop)["phase"], "requested")
+            finally:
+                stop.set()
+                respond.set()
+            worker.result(timeout=2)
+        self.restart()
+        self.ticks()
+        self.assertEqual(self.s.get("spotbridge2", after_stop)["phase"], "resource_ready")
+
+    def test_run_visits_all_leases_when_there_are_more_than_four_batches(self):
+        keys = [uid() for _ in range(6)]
+        for key in keys:
+            self.s.put("lab", key, self.req)
+        stop = threading.Event()
+        with ThreadPoolExecutor(1) as pool:
+            worker = pool.submit(self.w.run, stop, 0.025)
+            try:
+                self.wait_for(lambda: all(self.s.get("lab", key)["phase"] == "resource_ready" for key in keys))
+            finally:
+                stop.set()
+            worker.result(timeout=2)
 
     def test_delete_during_ambiguous_insert(self):
         self.put()
