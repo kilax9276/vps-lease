@@ -94,6 +94,14 @@ lease wait "$id" --until deleted
 
 `python3 -m vpslease.dry_run` воспроизводит сверку project number через Resource Manager, проверку подсети, insert VM и два DELETE через офлайн-транспорт с фиксированными UUID. Флаги `--config`, `--owner` и `--request` меняют выбор. Методы, пути, параметры, типы полей и enum взяты из Compute v1 Discovery ревизии `20261106`. Хеш исходного документа сохранён в `vpslease/compute-v1.json`. Для проверки сохранённого оригинала выполните `python3 tools/snapshot_discovery.py compute.discovery.json | cmp - vpslease/compute-v1.json`. [Google Discovery](https://www.googleapis.com/discovery/v1/apis/compute/v1/rest) · [instances.insert](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/insert) · [instances.delete](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/delete)
 
+`python3 -m vpslease.preflight --config stand.json --owner lab --request request.json`
+проверяет точный вариант из стендового каталога через GET Google API. Команда
+использует `LEASE_GOOGLE_TOKEN_FILE` и работает с `allow_paid=false`.
+Она сверяет номер проекта, подсеть, параметры машины и готовый образ,
+проверяет размер загрузочного диска и сравнивает сохранённую почасовую
+оценку с лимитом проекта. Тариф с пробелами даёт `within_policy=null`.
+Наличие ёмкости проверяется при пробной аренде. [Machine Types](https://docs.cloud.google.com/compute/docs/reference/rest/v1/machineTypes/get) · [Images](https://docs.cloud.google.com/compute/docs/reference/rest/v1/images/get) · [Image Families](https://docs.cloud.google.com/compute/docs/reference/rest/v1/images/getFromFamily)
+
 После неоднозначного ответа адаптер ищет зональную операцию по UUID и сверяет цель. Для insert он также читает VM с сохранённым именем. При длительном простое, когда и операция, и VM уже недоступны и прошёл гарантированный час хранения операций, состояние остаётся неопределённым до сверки оператором. Для удаления выполняется проверка инвентаря с привязкой к меткам и числовому ID. Стенд предполагает эксклюзивное управление именами VM и дисков службой аренды. [Хранение операций Compute](https://docs.cloud.google.com/compute/docs/instances/viewing-compute-operations)
 
 `examples/gce-stand.json` задаёт стенд с платным режимом, выключенным по умолчанию. После согласования проекта оператор подставляет project ID и достоверный project number, подсети, проверенные сочетания `verified_options`, разрешённые образы, service account приёмника, бюджет и действующие тарифы. Для экземпляров Spotbridge нужен подготовленный образ с адресом и CA его сервиса. Контроллеру нужны resourcemanager.projects.get, чтение подсети, VM, дисков и зональных операций, создание VM с диском и эфемерным адресом, удаление своих ресурсов и право привязки утверждённого VM service account. Образы, сеть, IAM, OS Login и доступ оператора предоставляются стендом заранее.

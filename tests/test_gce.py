@@ -12,6 +12,7 @@ from vpslease.common import Problem, load_config, stamp, utc, validate
 from vpslease.db import transaction
 from vpslease.dry_run import render
 from vpslease.gce import DISCOVERY, GoogleCompute, insert_body, INSTANCE
+from vpslease.preflight import check as preflight
 from vpslease.server import load
 from vpslease.service import Service
 from vpslease.worker import Worker
@@ -98,6 +99,48 @@ class GoogleTests(unittest.TestCase):
                 rates={k: row.copy() for k in ("cpu", "ram", "pd", "ipv4", "ipv6", "egress")},
             )
         ]
+
+    def test_read_only_preflight_checks_machine_boot_image_and_price(self):
+        self.tariff()
+        self.policy["max_hourly_usd"] = "0.001"
+        calls = []
+        project = self.policy["project"]
+        image_family = "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64"
+        image_name = "projects/ubuntu-os-cloud/global/images/ubuntu-2404-revision"
+        subnet = f"projects/{project}/regions/europe-west3/subnetworks/lease-stand"
+        machine = f"projects/{project}/zones/europe-west3-a/machineTypes/e2-micro"
+        resources = {
+            "projects/100000000001": dict(name="projects/100000000001", projectId=project, state="ACTIVE"),
+            subnet: dict(name="lease-stand", region="europe-west3", stackType="IPV4_ONLY"),
+            machine: dict(name="e2-micro", zone="zones/europe-west3-a", guestCpus=2, memoryMb=1024),
+            image_family: dict(name="ubuntu-2404-revision", family="ubuntu-2404-lts-amd64", status="READY", diskSizeGb="10"),
+            image_name: dict(name="ubuntu-2404-revision", status="READY", diskSizeGb="11"),
+        }
+
+        def transport(method, path, query, body, api):
+            self.assertEqual((method, query, body), ("GET", {}, None))
+            calls.append((api, path))
+            return 200, resources[path]
+
+        result = preflight(self.cfg, "lab", self.req, transport, self.now)
+        self.assertEqual(calls, [
+            ("resource-manager", "projects/100000000001"), ("compute", subnet), ("compute", machine),
+            ("compute", image_family),
+        ])
+        self.assertEqual(result["image"]["name"], "ubuntu-2404-revision")
+        self.assertEqual(result["option"]["capacity"], "unknown")
+        self.assertIsNotNone(result["pricing"]["hourly_usd"])
+        self.assertFalse(result["pricing"]["within_policy"])
+        standard = preflight(self.cfg, "lab", {**self.req, "market": "standard"}, transport, self.now)
+        self.assertIsNone(standard["pricing"]["within_policy"])
+
+        self.cfg["templates"][self.req["template_id"]]["image"] = "https://compute.googleapis.com/compute/v1/" + image_name
+        with self.assertRaisesRegex(Problem, "does not fit"):
+            preflight(self.cfg, "lab", self.req, transport, self.now)
+        self.assertEqual(calls[-1], ("compute", image_name))
+        resources[machine]["memoryMb"] = 2048
+        with self.assertRaisesRegex(Problem, "machine type differs"):
+            preflight(self.cfg, "lab", self.req, transport, self.now)
 
     def test_price_freshness_and_paid_gates(self):
         with self.assertRaisesRegex(ValueError, "allow-paid"):

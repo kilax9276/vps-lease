@@ -91,7 +91,7 @@ class GoogleCompute:
 
     def call(self, method, spec, *, params=None, query=None, body=None, allow_missing=False):
         route = DISCOVERY["methods"][method]
-        params = dict(project=spec["project"], zone=spec["zone"], **(params or {}))
+        params = {"project": spec["project"], "zone": spec["zone"], **(params or {})}
         if not all(re.fullmatch(r"[a-z0-9][a-z0-9-]*", v) for v in params.values()):
             raise ProviderError("invalid-scope", "Invalid provider resource path", False)
         path = route["path"].format(**params)
@@ -171,10 +171,13 @@ class GoogleCompute:
         if family != "ipv4" and subnet.get("ipv6AccessType") != "EXTERNAL":
             raise ProviderError("subnet-ipv6", "Subnet does not support external IPv6", False)
 
+    def verify_placement(self, spec):
+        self._verify_project(spec)
+        self._subnetwork(spec)
+
     def submit(self, spec, action, rid):
         if action == "insert":
-            self._verify_project(spec)
-            self._subnetwork(spec)
+            self.verify_placement(spec)
             response = self.call("instances.insert", spec, query={"requestId": rid}, body=insert_body(spec))
         else:
             kind = "instances" if action == "delete-vm" else "disks"

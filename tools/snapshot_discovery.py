@@ -40,6 +40,8 @@ def extract(raw):
         "disks": ["get", "delete"],
         "zoneOperations": ["get", "list"],
         "subnetworks": ["get"],
+        "machineTypes": ["get"],
+        "images": ["get", "getFromFamily"],
     }.items():
         for method in methods:
             declaration = source["resources"][resource]["methods"][method]

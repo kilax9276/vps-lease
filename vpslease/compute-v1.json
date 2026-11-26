@@ -19,6 +19,22 @@
       ],
       "path": "projects/{project}/zones/{zone}/disks/{disk}"
     },
+    "images.get": {
+      "httpMethod": "GET",
+      "parameters": [
+        "image",
+        "project"
+      ],
+      "path": "projects/{project}/global/images/{image}"
+    },
+    "images.getFromFamily": {
+      "httpMethod": "GET",
+      "parameters": [
+        "family",
+        "project"
+      ],
+      "path": "projects/{project}/global/images/family/{family}"
+    },
     "instances.delete": {
       "httpMethod": "DELETE",
       "parameters": [
@@ -52,6 +68,15 @@
       "request": {
         "$ref": "Instance"
       }
+    },
+    "machineTypes.get": {
+      "httpMethod": "GET",
+      "parameters": [
+        "machineType",
+        "project",
+        "zone"
+      ],
+      "path": "projects/{project}/zones/{zone}/machineTypes/{machineType}"
     },
     "subnetworks.get": {
       "httpMethod": "GET",
@@ -298,6 +323,6 @@
     },
     "$ref": "#/$defs/Instance"
   },
-  "sha256": "04cb923d7febd90e86a112049950154972b26d4eaa4c4fb5473837d7d66e339e",
+  "sha256": "646318189dd5a477b6315ffaef5938fc8579747c94f1dd1ed443383fd479f328",
   "url": "https://www.googleapis.com/discovery/v1/apis/compute/v1/rest"
 }
