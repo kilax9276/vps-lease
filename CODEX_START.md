@@ -1,5 +1,12 @@
 # Задание новому Codex для VPS Lease
 
+Запущен как Linux-пользователь `root`. Работай в `/var/www/vps-lease`
+и используй существующий `/var/www/vps-lease/.git`. Сначала выполни
+`umask 0002`, `git rev-parse --show-toplevel --absolute-git-dir` и
+`git status --short --branch`. Веди локальные коммиты здесь. Координатор
+`kilax` и второй Codex читают этот же Git. Политика общих прав и коммитов
+ревью находится в `/var/www/spotbridge-coordination/GIT.md`.
+
 Ты отвечаешь за самостоятельный сервис VPS Lease в `/var/www/vps-lease`.
 Владелец будет использовать его для разных проектов. Первый приоритет —
 автоматизированно и быстро получать один VPS или группу серверов Google
