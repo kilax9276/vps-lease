@@ -1,0 +1,103 @@
+import argparse
+import json
+import tempfile
+import threading
+import unittest
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from uuid import uuid4
+
+from vpslease.admin import HEADER, PREFIX, Handler, private_address
+from vpslease.db import transaction
+from vpslease.service import Service
+from vpslease.simulator import Simulator
+from vpslease.worker import Worker
+
+
+class AdminTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        path = root / "config.json"
+        cfg = json.loads(Path("examples/simulator.json").read_text())
+        cfg["projects"]["lab"]["token_env"] = "SYNTHETIC_API_CREDENTIAL"
+        cfg["templates"]["ubuntu-ci-v1"]["startup_script"] = "SYNTHETIC_STARTUP_DATA"
+        path.write_text(json.dumps(cfg))
+        self.service = Service(root / "leases.sqlite", cfg, Simulator(root / "simulator.sqlite"))
+        self.group = str(uuid4())
+        self.lease = str(uuid4())
+        order = json.loads(Path("examples/lease.json").read_text())
+        self.service.put("lab", self.group, {
+            "mode": "all_or_cleanup", "members": [{"lease_id": self.lease, "request": order}],
+        }, True)
+        for _ in range(9):
+            Worker(self.service).tick()
+        self.service.delete("lab", self.group, True)
+        with transaction(self.service.path) as db:
+            db.execute("UPDATE leases SET error=? WHERE id=?", (
+                '{"code":"forbidden","message":"PRIVATE_PROVIDER_ERROR","retryable":true}', self.lease,
+            ))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.proxy_token = b"admin-proxy-fixture"
+        server.config_path, server.state_path = path, root
+        self.port = server.server_port
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+    def request(self, path, method="GET", headers=None):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=2)
+        try:
+            conn.putrequest(method, path)
+            for name, value in (headers if headers is not None else [(HEADER, "admin-proxy-fixture")]):
+                conn.putheader(name, value)
+            conn.endheaders()
+            response = conn.getresponse()
+            return response.status, dict(response.headers), response.read()
+        finally:
+            conn.close()
+
+    def test_authentication_and_read_only_scope(self):
+        for path in (PREFIX, PREFIX + "assets/admin.css", PREFIX + "api/overview"):
+            self.assertEqual(self.request(path, headers=[])[0], 403)
+            self.assertEqual(self.request(path, headers=[("Authorization", "Bearer admin-proxy-fixture")])[0], 403)
+            self.assertEqual(self.request(path, headers=[(HEADER, "admin-proxy-fixture")] * 2)[0], 403)
+        self.assertEqual(self.request(PREFIX + "api/overview", "DELETE")[0], 405)
+        self.assertEqual(self.request(PREFIX, "HEAD")[2], b"")
+        self.assertEqual(self.request(PREFIX + "api/overview?project=unknown")[0], 400)
+        self.assertEqual(self.request(PREFIX + "api/overview?leases=0")[0], 400)
+        self.assertEqual(self.request(PREFIX + "unrelated")[0], 404)
+        self.assertIn(b"/lease-admin/assets/admin.js", self.request(PREFIX)[2])
+        self.assertEqual(self.request(PREFIX + "assets/admin.js")[0], 200)
+
+    def test_deployed_projection_pagination_and_secrets(self):
+        status, headers, data = self.request(PREFIX + "api/overview?project=lab")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        snapshot = json.loads(data)
+        self.assertEqual(snapshot["totals"], {"leases": 1, "reserved": 1, "cleanup": 1, "groups": 1})
+        self.assertEqual(snapshot["provider"]["ledger"], "simulator")
+        lease = snapshot["lease_page"]["items"][0]
+        self.assertEqual(lease["id"], self.lease)
+        self.assertEqual(lease["phase"], "deleting")
+        self.assertEqual(lease["error_code"], "forbidden")
+        self.assertEqual(lease["group_id"], self.group)
+        self.assertIsNotNone(lease["expires_at"])
+        self.assertEqual(len(lease["operations"]), 3)
+        self.assertEqual(snapshot["group_page"]["items"][0]["members_by_phase"], {"deleting": 1})
+        self.assertTrue(all(item["project"] == "lab" for item in snapshot["options"]))
+        for secret in (b"PRIVATE_PROVIDER_ERROR", b"SYNTHETIC_STARTUP_DATA", b"SYNTHETIC_API_CREDENTIAL", b"admin-proxy-fixture"):
+            self.assertNotIn(secret, data)
+        self.assertEqual(json.loads(self.request(PREFIX + "api/overview?leases=2")[2])["lease_page"]["items"], [])
+        self.assertEqual(json.loads(self.request(PREFIX + "api/overview?project=spotbridge2")[2])["totals"]["leases"], 0)
+
+    def test_private_bindings(self):
+        for address in ("127.0.0.1", "10.215.62.2", "192.168.1.1", "172.31.1.1"):
+            self.assertEqual(private_address(address), address)
+        for address in ("0.0.0.0", "8.8.8.8", "localhost", "172.32.0.1"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                private_address(address)

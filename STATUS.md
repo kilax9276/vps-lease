@@ -152,3 +152,16 @@ Spotbridge 2.0. Google OAuth обновляется каждые 15 минут, 
 SKU Google Billing — каждые 12 часов. Обе операции проверены вживую.
 Команда `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -v` прошла
 23 теста для кода Lease, включая настройку startup и срок canary.
+
+## 26 ноября 2026 — прямой доступ к панелям на 62
+
+На `62.146.176.207` запущен `vps-lease-admin.service`. Nginx на 62
+принимает запросы через Unix-сокет в каталоге с доступом для root и группы
+`kilax`. SSH-туннель открывает панели VPS Lease и Spotbridge 2.0 на
+локальном порту 18722. [Команда входа](README.md#вход-в-панели-на-62)
+
+На временном loopback-экземпляре SSH проверены обе HTML-страницы и
+оба API статуса. Все четыре запроса получили HTTP 200. Запрос DELETE
+к панели получил HTTP 403, запрос с посторонним Host — 421.
+`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -q` прошла
+26 тестов. `nginx -t` и `systemd-analyze verify` прошли.

@@ -1,0 +1,32 @@
+[Unit]
+Description=VPS Lease administration dashboard
+Requires=wg-quick@mvpn-admin.service
+After=wg-quick@mvpn-admin.service vps-lease.service
+
+[Service]
+Type=exec
+User=vps-lease
+Group=vps-lease
+WorkingDirectory=/var/www/vps-lease
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/vps-lease/admin.env
+ExecStart=/usr/bin/python3 -m vpslease.admin --config /etc/vps-lease/production.json --state /var/lib/vps-lease --bind 10.215.62.2 --port 8722
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+# SQLite opens the ledger in read-only mode and may create WAL sidecars.
+ReadWritePaths=/var/lib/vps-lease
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+InaccessiblePaths=-/run/vps-lease-auth -/run/vps-lease-canary -/etc/vps-lease/production-server.env -/etc/vps-lease/canary-server.env -/etc/vps-lease/spotbridge2-client.env -/etc/vps-lease/token-source
+
+[Install]
+WantedBy=multi-user.target

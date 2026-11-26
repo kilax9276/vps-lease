@@ -1,0 +1,213 @@
+"""Read-only operator UI for the VPS Lease deployment."""
+
+import argparse
+import hmac
+import ipaddress
+import json
+import os
+import sqlite3
+from contextlib import closing
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from . import catalog
+from .common import stamp, utc
+from .service import cleanup_pending, group_phase
+
+PREFIX = "/lease-admin/"
+HEADER = "X-VPS-Lease-Admin-Token"
+PER_PAGE = 25
+ASSETS = Path(__file__).with_name("admin_assets")
+PRIVATE_V4 = tuple(ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def private_address(value):
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError:
+        raise argparse.ArgumentTypeError("Use an IPv4 loopback or RFC 1918 address") from None
+    if not address.is_loopback and not any(address in net for net in PRIVATE_V4):
+        raise argparse.ArgumentTypeError("Use an IPv4 loopback or RFC 1918 address")
+    return str(address)
+
+
+def lease_view(db, row):
+    request, resource, error = (json.loads(row[key] or "{}") for key in ("request", "resource", "error"))
+    return dict(
+        id=row["id"], project=row["owner"], group_id=row["gid"], phase=row["phase"],
+        updated_at=row["updated"], expires_at=row["deadline"], hourly_usd=row["hourly"],
+        purpose=request.get("purpose"), template_id=request.get("template_id"), market=request.get("market"),
+        machine_type=request.get("machine_type"),
+        location={key: request.get("geo", {}).get(key) for key in ("country", "region", "zone")},
+        network={key: request.get("network", {}).get(key) for key in ("family", "tier")},
+        resource=dict(zone=row["actual_zone"] or resource.get("zone"), instance_id=row["vm_id"], disk_id=row["disk_id"],
+                      addresses={key: resource.get("addresses", {}).get(key) for key in ("ipv4", "ipv6")}),
+        cleanup_pending=cleanup_pending(row["phase"], row["error"]),
+        error_code=error.get("code"), error_retryable=error.get("retryable"),
+        operations=[dict(item) for item in db.execute(
+            "SELECT action,state,operation,request_id FROM operations WHERE owner=? AND lease=? ORDER BY action",
+            (row["owner"], row["id"]),
+        )],
+    )
+
+
+def group_view(db, row):
+    counts = dict(db.execute(
+        "SELECT phase, COUNT(*) FROM leases WHERE owner=? AND gid=? GROUP BY phase", (row["owner"], row["id"]),
+    ).fetchall())
+    return dict(id=row["id"], project=row["owner"], mode=row["mode"], updated_at=row["updated"],
+                phase=group_phase(set(counts), row["removing"]), members_by_phase=counts)
+
+
+def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
+    config = json.loads(config_path.read_text())
+    policies = config["projects"]
+    if project is not None and project not in policies:
+        raise ValueError("Unknown project")
+    owners = [project] if project else list(policies)
+    config["tariffs"] = (
+        json.loads((config_path.parent / config["tariffs_file"]).read_text())
+        if "tariffs_file" in config else config.get("tariffs", [])
+    )
+    where = "owner IN (" + ",".join("?" for _ in owners) + ")"
+    now = utc()
+    source = (state_path / "leases.sqlite").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(source, uri=True, timeout=3)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        backend = db.execute("SELECT provider FROM store_identity").fetchone()
+        counts = list(db.execute(
+            f"SELECT owner,phase,COUNT(*) AS total, SUM(error IS NOT NULL) AS errors FROM leases "
+            f"WHERE {where} GROUP BY owner,phase", owners,
+        ))
+        groups = db.execute(f"SELECT COUNT(*) FROM groups_ WHERE {where}", owners).fetchone()[0]
+        leases = [lease_view(db, row) for row in db.execute(
+            f"SELECT id,owner,gid,phase,updated,deadline,hourly,request,resource,vm_id,disk_id,error, "
+            f"json_extract(spec,'$.zone') AS actual_zone FROM leases "
+            f"WHERE {where} ORDER BY (phase='deleted'),updated DESC,id LIMIT ? OFFSET ?",
+            (*owners, PER_PAGE, (lease_page - 1) * PER_PAGE),
+        )]
+        group_rows = [group_view(db, row) for row in db.execute(
+            f"SELECT id,owner,mode,updated,removing FROM groups_ WHERE {where} ORDER BY updated DESC,id LIMIT ? OFFSET ?",
+            (*owners, PER_PAGE, (group_page - 1) * PER_PAGE),
+        )]
+    total_leases = sum(row["total"] for row in counts)
+    in_quota = {owner: 0 for owner in owners}
+    for row in counts:
+        if row["phase"] != "deleted":
+            in_quota[row["owner"]] += row["total"]
+    pending = sum((row["errors"] if row["phase"] == "allocating" else row["total"]) for row in counts
+                  if cleanup_pending(row["phase"], row["errors"]))
+    projects, options = [], []
+    for owner in owners:
+        policy = policies[owner]
+        projects.append(dict(id=owner, gcp_project=policy.get("project"), quota=policy["quota"],
+                             quota_used=in_quota[owner], max_hours=policy["max_hours"],
+                             default_ttl_seconds=policy.get("default_ttl_seconds"),
+                             max_hourly_usd=policy["max_hourly_usd"],
+                             paid_enabled=config.get("allow_paid") is True and policy.get("allow_paid") is True,
+                             regions=policy["regions"], markets=policy["markets"], tiers=policy["tiers"],
+                             templates=policy["templates"]))
+        for option in catalog.options(config, policy):
+            charges = catalog.estimates(config, option, 1, None, now)
+            hourly = catalog.total([r for r in charges if r["item"] != "traffic"])
+            template = config["templates"][option["template_id"]]
+            region = option["geo"]["region"]
+            options.append(dict(option, project=owner, subnet=config["regions"][region]["subnet"],
+                                evidence=config.get("deployment_evidence", {}).get(region),
+                                image=template["image"], charges=charges,
+                                hourly_usd=format(hourly, "f") if hourly is not None else None))
+    return dict(
+        updated_at=stamp(now), projects_available=list(policies), projects=projects, options=options,
+        provider=dict(configured=config["provider"], ledger=backend[0] if backend else None,
+                      paid_enabled=config.get("allow_paid") is True,
+                      price_max_age_seconds=config.get("price_max_age_seconds")),
+        totals=dict(leases=total_leases, reserved=sum(p["quota_used"] for p in projects), cleanup=pending, groups=groups),
+        lease_page=dict(number=lease_page, size=PER_PAGE, total=total_leases, items=leases),
+        group_page=dict(number=group_page, size=PER_PAGE, total=groups, items=group_rows),
+    )
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
+
+    def log_message(self, *_):
+        pass
+
+    def send_data(self, status, media, data, extra=None):
+        self.send_response(status)
+        self.send_header("Content-Type", media)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
+                         "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        if extra:
+            self.send_header(*extra)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def json(self, status, data):
+        self.send_data(status, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False).encode())
+
+    def dispatch(self):
+        tokens = self.headers.get_all(HEADER, [])
+        if len(tokens) != 1 or not hmac.compare_digest(tokens[0].encode("latin-1"), self.server.proxy_token):
+            self.json(HTTPStatus.FORBIDDEN, {"error": "admin-auth-required"})
+            return
+        if self.command not in ("GET", "HEAD"):
+            self.send_data(HTTPStatus.METHOD_NOT_ALLOWED, "text/plain; charset=utf-8", b"Read-only admin", ("Allow", "GET, HEAD"))
+            return
+        url = urlsplit(self.path)
+        assets = {PREFIX: ("index.html", "text/html"), PREFIX + "assets/admin.css": ("admin.css", "text/css"),
+                  PREFIX + "assets/admin.js": ("admin.js", "text/javascript")}
+        if url.path == PREFIX.rstrip("/"):
+            self.send_data(HTTPStatus.PERMANENT_REDIRECT, "text/plain", b"", ("Location", PREFIX))
+        elif url.path in assets:
+            filename, media = assets[url.path]
+            self.send_data(HTTPStatus.OK, media + "; charset=utf-8", (ASSETS / filename).read_bytes())
+        elif url.path == PREFIX + "api/overview":
+            try:
+                params = parse_qs(url.query, strict_parsing=True, max_num_fields=3)
+                if params.keys() - {"project", "leases", "groups"} or any(len(v) != 1 for v in params.values()):
+                    raise ValueError("Invalid query")
+                page, group = (int(params.get(key, [1])[0]) for key in ("leases", "groups"))
+                if not (1 <= page <= 100000 and 1 <= group <= 100000):
+                    raise ValueError("Invalid page")
+                data = overview(self.server.config_path, self.server.state_path, params.get("project", [None])[0], page, group)
+            except (sqlite3.Error, OSError, KeyError, json.JSONDecodeError):
+                self.json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "snapshot-unavailable"})
+            except ValueError:
+                self.json(HTTPStatus.BAD_REQUEST, {"error": "invalid-filter"})
+            else:
+                self.json(HTTPStatus.OK, data)
+        else:
+            self.json(HTTPStatus.NOT_FOUND, {"error": "not-found"})
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = dispatch
+
+
+def main():
+    parser = argparse.ArgumentParser(description="VPS Lease read-only admin")
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("--bind", type=private_address, default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8722)
+    args = parser.parse_args()
+    secret = os.getenv("VPS_LEASE_ADMIN_PROXY_TOKEN", "")
+    if not secret or not secret.isascii() or not secret.isprintable() or secret != secret.strip():
+        parser.error("VPS_LEASE_ADMIN_PROXY_TOKEN is required")
+    with ThreadingHTTPServer((args.bind, args.port), Handler) as server:
+        server.proxy_token = secret.encode("ascii")
+        server.config_path, server.state_path = args.config, args.state
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

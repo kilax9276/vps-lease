@@ -61,6 +61,26 @@ HTTP-сервис выбирает GCE только с профилем `provide
 
 `python3 -m vpslease.billing private/sku-bindings.json private/tariffs.json` читает страницы Google Cloud Billing Catalog и атомарно записывает снимок. Вход — массив объектов с точным `option` из каталога без `capacity` и таблицей `components`. Ключи компонентов — `cpu`, `ram`, `pd`, `ipv4`, `ipv6`, `egress`. Для каждого оператор задаёт действующий `sku`, `usage_type`, `billing_unit` и `estimate_units_per_billing_unit`. Например, для тарифа vCPU-час в единицах `h` коэффициент равен 1. Нужно проверить соответствие SKU машине, модели покупки, диску и направлению трафика. Сборщик проверяет регион, единицы и USD. Сложные ступенчатые тарифы, отсутствующие SKU и несопоставимые ставки остаются неизвестными. Кредиты и договорные скидки учитывает оператор. [Google Billing Catalog](https://docs.cloud.google.com/billing/docs/reference/rest/v1/services.skus/list)
 
+## Вход в панели на 62
+
+С рабочего компьютера откройте туннель существующей SSH-учётной записью на 62.
+
+```bash
+ssh -N -L 127.0.0.1:18722:/var/lib/vps-lease-admin-access/admin.sock root@62.146.176.207
+```
+
+Пока туннель открыт, перейдите в [VPS Lease](http://127.0.0.1:18722/lease-admin/)
+или [Spotbridge 2.0](http://127.0.0.1:18722/spotbridge2/). Вход через SSH
+доступен root и группе `kilax` на 62. Панели работают в режиме просмотра.
+
+Служба `deploy/vps-lease-admin.service` читает рабочий журнал. Конфиг
+`deploy/vps-lease-admin-ssh.nginx.conf` подключается к Nginx на 62.
+Каталог сокета `/var/lib/vps-lease-admin-access` принадлежит `root:kilax`
+и имеет права `0750`. Закрытые файлы `lease.conf` и `spotbridge2.conf`
+в `/etc/nginx/service-admin-secrets/` задают соответствующие заголовки
+`X-VPS-Lease-Admin-Token` и `X-Spotbridge2-Admin-Token`.
+Секреты в этих файлах должны совпадать с настройками админ-процессов.
+
 ## Проверки
 
 ```bash

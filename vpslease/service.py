@@ -47,6 +47,26 @@ def allocation_spec(config, policy, req, option, key, allocation):
     )
 
 
+def cleanup_pending(phase, error):
+    return phase in ("failed", "preempted", "deleting") or bool(phase == "allocating" and error)
+
+
+def group_phase(phases, removing):
+    if not phases or phases == {"deleted"}:
+        return "deleted"
+    if removing or phases == {"deleting"}:
+        return "deleting"
+    if phases == {"resource_ready"}:
+        return "ready"
+    if phases == {"requested"}:
+        return "requested"
+    if phases <= {"failed", "preempted", "deleted"}:
+        return "failed"
+    if phases & {"failed", "preempted", "deleted", "deleting"}:
+        return "partial"
+    return "allocating"
+
+
 class Service:
     def __init__(self, db_path, config, provider, now=utc):
         self.path, self.config, self.provider, self.now = db_path, config, provider, now
@@ -193,8 +213,7 @@ class Service:
             phase=row["phase"],
             revision=row["revision"],
             updated_at=row["updated"],
-            cleanup_pending=row["phase"] in ("failed", "preempted", "deleting")
-            or bool(row["error"] and row["phase"] == "allocating"),
+            cleanup_pending=cleanup_pending(row["phase"], row["error"]),
         )
         for field in ("request", "resource", "error"):
             if row[field]:
@@ -212,25 +231,10 @@ class Service:
                 "SELECT * FROM leases WHERE owner=? AND gid=? ORDER BY rowid", (row["owner"], row["id"])
             )
         ]
-        phases = {m["phase"] for m in members}
-        if not members or phases == {"deleted"}:
-            phase = "deleted"
-        elif row["removing"] or phases == {"deleting"}:
-            phase = "deleting"
-        elif phases == {"resource_ready"}:
-            phase = "ready"
-        elif phases == {"requested"}:
-            phase = "requested"
-        elif phases <= {"failed", "preempted", "deleted"}:
-            phase = "failed"
-        elif phases & {"failed", "preempted", "deleted", "deleting"}:
-            phase = "partial"
-        else:
-            phase = "allocating"
         view = dict(
             group_id=row["id"],
             members=members,
-            phase=phase,
+            phase=group_phase({m["phase"] for m in members}, row["removing"]),
             revision=1 + row["removing"] + sum(m["revision"] - 1 for m in members),
             updated_at=max([row["updated"]] + [m["updated_at"] for m in members]),
         )

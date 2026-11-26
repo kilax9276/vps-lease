@@ -1,0 +1,203 @@
+"use strict";
+
+const byId = id => document.getElementById(id);
+const project = byId("project");
+const refresh = byId("refresh");
+const statusText = {
+  requested: "Принята", allocating: "Выделяется", resource_ready: "Готова", ready: "Готова",
+  preempted: "Вытеснена", failed: "Ошибка", deleting: "Удаляется", deleted: "Удалена", partial: "Частично готова",
+};
+const actions = {insert: "Создание VM", "delete-vm": "Удаление VM", "delete-disk": "Удаление диска"};
+const operationState = {planned: "Запланирована", sending: "Отправляется", pending: "В работе", done: "Завершена", error: "Ошибка"};
+const chargeNames = {disk: "Диск", ipv4: "IPv4", ipv6: "IPv6", traffic: "Исходящий трафик"};
+const dateFormat = new Intl.DateTimeFormat("ru-RU", {
+  dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+});
+const numberFormat = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 6});
+const date = value => value ? `${dateFormat.format(new Date(value))} UTC` : "—";
+const usd = value => value === null || value === undefined ? "Нет оценки" : `$${numberFormat.format(Number(value))}`;
+let pages = {leases: 1, groups: 1};
+let activeRequest;
+
+function element(tag, text, className) {
+  const result = document.createElement(tag);
+  if (text !== null && text !== undefined) result.textContent = text;
+  if (className) result.className = className;
+  return result;
+}
+
+function cell(primary, secondary, className) {
+  const result = element("td", primary, className);
+  if (secondary) result.append(element("span", secondary, "secondary"));
+  return result;
+}
+
+function detail(parent, description, value) {
+  if (!value) return;
+  parent.append(element("dt", description), element("dd", value));
+}
+
+function description(primary, fill) {
+  const details = element("details");
+  const summary = element("summary", primary);
+  const list = element("dl");
+  fill(list);
+  details.append(summary, list);
+  return details;
+}
+
+function phaseCell(phase, subtitle) {
+  const result = cell(null, null);
+  result.append(element("span", statusText[phase] || phase, `phase ${phase}`));
+  if (subtitle) result.append(element("span", subtitle, "secondary"));
+  return result;
+}
+
+function row(...cells) {
+  const result = element("tr");
+  result.append(...cells);
+  return result;
+}
+
+function table(id, items, width, message, builder) {
+  const target = byId(id);
+  if (items.length) {
+    target.replaceChildren(...items.map(builder));
+  } else {
+    const empty = element("td", message, "empty");
+    empty.colSpan = width;
+    target.replaceChildren(row(empty));
+  }
+}
+
+function leaseRow(lease) {
+  const item = cell(null, null);
+  item.append(description(lease.id, list => {
+    detail(list, "Группа", lease.group_id);
+    detail(list, "Числовой ID VM", lease.resource.instance_id);
+    detail(list, "Числовой ID диска", lease.resource.disk_id);
+    detail(list, "IPv4", lease.resource.addresses.ipv4);
+    detail(list, "IPv6", lease.resource.addresses.ipv6);
+    detail(list, "Оценка при создании", lease.hourly_usd !== null ? `${usd(lease.hourly_usd)}/ч` : null);
+    for (const op of lease.operations) {
+      detail(list, actions[op.action] || op.action,
+        [operationState[op.state] || op.state, op.operation || `requestId ${op.request_id}`].join(" · "));
+    }
+  }), element("span", lease.project, "secondary"));
+  item.querySelector("summary").classList.add("mono");
+  const issue = [lease.cleanup_pending ? "Очистка ожидается" : null, lease.error_code].filter(Boolean).join(" · ");
+  const location = lease.resource.zone || lease.location.zone || lease.location.region || "—";
+  const shape = [lease.machine_type, lease.market].filter(Boolean).join(" · ");
+  return row(item, phaseCell(lease.phase, issue), cell(location, lease.location.country, "mono"),
+    cell(lease.template_id || "—", shape),
+    cell(lease.expires_at ? date(lease.expires_at) : (lease.purpose ? "Без таймера" : "—"), null, "nowrap"),
+    cell(date(lease.updated_at), null, "nowrap"));
+}
+
+function groupRow(group) {
+  const counts = Object.entries(group.members_by_phase);
+  const participants = counts.reduce((sum, [, count]) => sum + count, 0);
+  const breakdown = counts.map(([phase, count]) => `${statusText[phase] || phase} ${count}`).join(" · ");
+  return row(cell(group.id, group.project, "mono"), phaseCell(group.phase, null),
+    cell(group.mode || "—", null, "mono"), cell(participants, breakdown), cell(date(group.updated_at), null, "nowrap"));
+}
+
+function projectRow(policy, provider) {
+  const payment = provider === "simulator" ? "Симуляция" : policy.paid_enabled ? "Оплата разрешена" : "Оплата запрещена";
+  return row(cell(policy.id, [policy.gcp_project, payment].filter(Boolean).join(" · ")),
+    cell(`${policy.quota_used} / ${policy.quota}`, "Занято / лимит", "amount"),
+    cell(usd(policy.max_hourly_usd), null, "amount"),
+    cell(`До ${numberFormat.format(policy.max_hours)} ч`, policy.default_ttl_seconds
+      ? `По умолчанию ${numberFormat.format(policy.default_ttl_seconds / 3600)} ч`
+      : "Тестовые аренды ограничены по умолчанию"),
+    cell([policy.markets.join(", "), policy.tiers.join(", ")].filter(Boolean).join(" · "),
+      [...policy.regions, ...policy.templates].join(", ")));
+}
+
+function optionRow(option) {
+  const amount = cell(null, null, "amount");
+  amount.append(description(usd(option.hourly_usd), list => {
+    let compute = 0;
+    for (const charge of option.charges) {
+      const name = charge.item === "compute" ? ["CPU", "RAM"][compute++] : chargeNames[charge.item] || charge.item;
+      const price = charge.amount === undefined ? (charge.item === "traffic" ? "Зависит от объёма" : "Нет оценки") : usd(charge.amount);
+      detail(list, name, [price, charge.source, date(charge.observed_at)].join(" · "));
+    }
+  }));
+  const capacity = {unknown: "Проверяется при заказе", available: "Доступна", unavailable: "Недоступна"};
+  const evidence = {full_path: "Полный цикл проверен", preflight: "Проверено на чтение"};
+  return row(cell(`${option.geo.country} · ${option.geo.zone}`, option.subnet),
+    cell(option.machine_type, `${option.template_id} · ${option.project}`),
+    cell(option.market, `${option.network.family} · ${option.network.tier.toUpperCase()}`),
+    cell(capacity[option.capacity] || option.capacity, evidence[option.evidence]), amount);
+}
+
+function paginate(kind, id, page) {
+  const target = byId(id);
+  const count = Math.max(1, Math.ceil(page.total / page.size));
+  if (count === 1 && page.number === 1) {
+    target.replaceChildren();
+    return;
+  }
+  const button = (text, number, disabled) => {
+    const control = element("button", text);
+    control.type = "button";
+    control.disabled = disabled;
+    control.addEventListener("click", () => { pages[kind] = number; load(); });
+    return control;
+  };
+  target.replaceChildren(button("Назад", page.number - 1, page.number <= 1),
+    element("span", `${page.number} из ${count}`, "muted"), button("Далее", page.number + 1, page.number >= count));
+}
+
+function render(data) {
+  const value = project.value;
+  project.replaceChildren(element("option", "Все проекты"), ...data.projects_available.map(id => element("option", id)));
+  project.options[0].value = "";
+  project.value = value;
+  const provider = data.provider.configured;
+  const providerLabel = provider === "gce" ? "Google Compute Engine" : "Симулятор";
+  const providerDetails = provider === "gce" ? (data.provider.paid_enabled ? "Платный режим настроен" : "Платный режим закрыт") : "Синтетические цены";
+  const mismatch = provider !== data.provider.ledger ? "Режим журнала отличается от конфигурации" : null;
+  byId("provider").textContent = [providerLabel, providerDetails, mismatch].filter(Boolean).join(" · ");
+  for (const name of ["reserved", "cleanup", "leases", "groups"]) byId(`metric-${name}`).textContent = data.totals[name];
+  byId("leases-count").textContent = data.lease_page.total;
+  byId("groups-count").textContent = data.group_page.total;
+  byId("catalog-count").textContent = `${data.options.length} вариантов`;
+  byId("catalog-note").textContent = "Варианты текущей политики. Оценка в час включает VM, диск и адреса. Трафик считается отдельно.";
+  table("lease-rows", data.lease_page.items, 6, "На этой странице пока нет аренд.", leaseRow);
+  table("group-rows", data.group_page.items, 5, "На этой странице пока нет групп.", groupRow);
+  table("project-rows", data.projects, 5, "Проекты не заданы.", p => projectRow(p, provider));
+  table("catalog-rows", data.options, 5, "Для проекта нет разрешённых вариантов.", optionRow);
+  paginate("leases", "lease-pagination", data.lease_page);
+  paginate("groups", "group-pagination", data.group_page);
+  byId("dashboard").hidden = false;
+  byId("notice").textContent = `Снимок ${date(data.updated_at)} · Только чтение`;
+}
+
+async function load() {
+  activeRequest?.abort();
+  const request = new AbortController();
+  activeRequest = request;
+  refresh.disabled = true;
+  const notice = byId("notice");
+  notice.classList.remove("error");
+  const query = new URLSearchParams(pages);
+  if (project.value) query.set("project", project.value);
+  try {
+    const response = await fetch(`/lease-admin/api/overview?${query}`, {signal: request.signal, cache: "no-store"});
+    if (!response.ok) throw new Error(response.status);
+    render(await response.json());
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      notice.textContent = "Снимок недоступен. Повторите обновление или проверьте сеанс администратора.";
+      notice.classList.add("error");
+    }
+  } finally {
+    if (activeRequest === request) refresh.disabled = false;
+  }
+}
+
+refresh.addEventListener("click", load);
+project.addEventListener("change", () => { pages = {leases: 1, groups: 1}; load(); });
+load();
