@@ -107,6 +107,29 @@ class HTTP(unittest.TestCase):
         result = self.cli("wait", "--group", gid, "--until", "deleted")
         self.assertTrue(all(m["phase"] == "deleted" for m in result["members"]))
 
+    def test_choose_operating_system_for_test_lease(self):
+        listing = self.cli("images", "--purpose", "test")
+        validate("LeaseImageCatalog", listing)
+        self.assertEqual({item["os"] for item in listing["images"]}, {"debian-13", "ubuntu-24.04"})
+        options = self.cli("catalog", "--purpose", "test", "--os", "debian-13")
+        validate("Catalog", options)
+        self.assertEqual({option["template_id"] for option in options["options"]}, {"debian-ci-v1"})
+        self.assertEqual(self.request("GET", "/v1/lease-images?os=debian-13", "build-test")[1]["images"], [])
+        self.assertEqual(self.request("GET", "/v1/lease-images?purpose=test", "exit-test")[1]["images"], [])
+
+        proposal = json.loads(Path("examples/plan.json").read_text())
+        proposal["template_id"] = options["options"][0]["template_id"]
+        _, planned = self.request("POST", "/v1/lease-plans", body=proposal)
+        path = "/v1/leases/" + str(uuid4())
+        _, result = self.request("PUT", path, body=planned["candidates"][0]["request"])
+        self.assertEqual(result["request"]["template_id"], "debian-ci-v1")
+        with transaction(self.service.path, False) as db:
+            image, = db.execute("SELECT json_extract(spec,'$.image') FROM leases WHERE id=?",
+                                (result["lease_id"],)).fetchone()
+        self.assertEqual(image, "projects/debian-cloud/global/images/family/debian-13")
+        self.request("DELETE", path)
+        self.assertEqual(self.wait_for(path, "lab-test", "deleted")["phase"], "deleted")
+
     def test_cli_wait_retries_status_and_requires_cleanup_confirmation(self):
         key = str(uuid4())
         path = "/v1/leases/" + key

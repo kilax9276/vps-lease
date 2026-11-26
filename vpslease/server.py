@@ -77,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem(404, "not-found", "Unknown API route")
         name = path[2]
         params = dict(parse_qsl(url.query, strict_parsing=True, max_num_fields=25))
-        if self.command == "GET" and name == "lease-catalog" and len(path) == 3:
+        if self.command == "GET" and name in ("lease-catalog", "lease-images") and len(path) == 3:
             allowed = {
                 "purpose",
                 "country",
@@ -86,6 +86,7 @@ class Handler(BaseHTTPRequestHandler):
                 "architecture",
                 "machine_type",
                 "image",
+                "os",
                 "template_id",
                 "market",
                 "tier",
@@ -98,7 +99,8 @@ class Handler(BaseHTTPRequestHandler):
             for k in ("min_vcpus", "min_ram_mib"):
                 if k in params:
                     params[k] = int(params[k])
-            return 200, service.options(owner, params)
+            handler = service.images if name == "lease-images" else service.options
+            return 200, handler(owner, params)
         if self.command == "POST" and name == "lease-plans" and len(path) == 3:
             return 200, service.plan(owner, self.body())
         if name not in ("leases", "lease-groups"):

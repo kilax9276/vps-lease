@@ -39,6 +39,12 @@ def load_config(path):
     path = Path(path)
     config = json.loads(path.read_text())
     for template in config.get("templates", {}).values():
+        if "os" in template:
+            os_id = template["os"]
+            label = template.get("os_label", os_id)
+            if (not isinstance(os_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,63}", os_id)
+                    or not isinstance(label, str) or not 1 <= len(label) <= 80 or not label.isprintable()):
+                raise ValueError("Invalid operating system identifier or label in template")
         if "startup_script_file" in template:
             with (path.parent / template["startup_script_file"]).open("rb") as stream:
                 content = stream.read(256 * 1024 + 1)

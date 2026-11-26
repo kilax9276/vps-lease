@@ -166,7 +166,8 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1):
             region = option["geo"]["region"]
             options.append(dict(option, project=owner, subnet=config["regions"][region]["subnet"],
                                 evidence=config.get("deployment_evidence", {}).get(region),
-                                image=template["image"], charges=fixed, egress=egress,
+                                image=template["image"], os=template.get("os"),
+                                os_label=template.get("os_label", template.get("os")), charges=fixed, egress=egress,
                                 archive_bytes=catalog.archive_bytes(config, option["template_id"]),
                                 hourly_usd=format(hourly, "f") if hourly is not None else None))
     traffic = None

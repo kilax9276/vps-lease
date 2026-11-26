@@ -40,8 +40,7 @@ def main():
     parser = argparse.ArgumentParser(prog="vps-lease")
     parser.add_argument("--url", default=os.getenv("VPS_LEASE_URL", "http://127.0.0.1:8710"))
     sub = parser.add_subparsers(dest="cmd", required=True)
-    cat = sub.add_parser("catalog")
-    for k in (
+    filters = (
         "purpose",
         "country",
         "region",
@@ -50,13 +49,17 @@ def main():
         "min-vcpus",
         "min-ram-mib",
         "image",
+        "os",
         "template-id",
         "machine-type",
         "family",
         "tier",
         "market",
-    ):
-        cat.add_argument("--" + k)
+    )
+    for command in ("catalog", "images"):
+        command_parser = sub.add_parser(command)
+        for name in filters:
+            command_parser.add_argument("--" + name)
     for cmd in ("plan", "create", "wait", "list", "show", "release"):
         p = sub.add_parser(cmd)
         if cmd != "plan":
@@ -83,11 +86,11 @@ def main():
     ):
         parser.error("Set VPS_LEASE_TOKEN and use HTTPS or a loopback HTTP URL")
     path = "/lease-groups" if getattr(args, "group", False) else "/leases"
-    if args.cmd in ("catalog", "plan"):
-        path = "/lease-catalog" if args.cmd == "catalog" else "/lease-plans"
+    paths = {"catalog": "/lease-catalog", "images": "/lease-images", "plan": "/lease-plans"}
+    path = paths.get(args.cmd, path)
     if hasattr(args, "id"):
         path += "/" + args.id
-    if args.cmd in ("catalog", "list"):
+    if args.cmd in ("catalog", "images", "list"):
         filters = {k: v for k, v in vars(args).items() if k not in ("url", "cmd", "group") and v is not None}
         if filters:
             path += "?" + urlencode(filters)

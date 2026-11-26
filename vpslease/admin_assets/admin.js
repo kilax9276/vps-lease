@@ -3,6 +3,8 @@
 const byId = id => document.getElementById(id);
 const project = byId("project");
 const refresh = byId("refresh");
+const operatingSystem = byId("catalog-os");
+let catalogOptions = [];
 const statusText = {
   requested: "Принята", allocating: "Выделяется", resource_ready: "Готова", ready: "Готова",
   preempted: "Вытеснена", failed: "Ошибка", deleting: "Удаляется", deleted: "Удалена", partial: "Частично готова",
@@ -166,6 +168,7 @@ function periodDetails(list, period) {
 function optionRow(option) {
   const amount = cell(null, null, "amount");
   amount.append(description(usd(option.hourly_usd), list => {
+    if (option.os_label) detail(list, "Операционная система", option.os_label);
     detail(list, "Образ загрузочного диска", option.image);
     detail(list, "Стартовый архив, ориентир", archiveSize(option.archive_bytes));
     chargeDetails(list, option.charges);
@@ -177,9 +180,27 @@ function optionRow(option) {
   const capacity = {unknown: "Проверяется при заказе", available: "Доступна", unavailable: "Недоступна"};
   const evidence = {full_path: "Полный цикл проверен", preflight: "Проверено на чтение"};
   return row(cell(`${option.geo.country} · ${option.geo.zone}`, option.subnet),
-    cell(option.machine_type, `${option.template_id} · ${option.project}`),
+    cell(option.machine_type, [option.os_label, option.template_id, option.project].filter(Boolean).join(" · ")),
     cell(option.market, `${option.network.family} · ${option.network.tier.toUpperCase()}`),
     cell(capacity[option.capacity] || option.capacity, evidence[option.evidence]), amount);
+}
+
+function renderCatalog() {
+  const selection = operatingSystem.value;
+  const choices = new Map(catalogOptions.filter(option => option.os).map(option => [option.os, option.os_label]));
+  const all = element("option", "Все ОС");
+  all.value = "";
+  const names = [...choices].sort((a, b) => a[1].localeCompare(b[1], "ru"));
+  operatingSystem.replaceChildren(all, ...names.map(([id, name]) => {
+    const option = element("option", name);
+    option.value = id;
+    return option;
+  }));
+  operatingSystem.value = choices.has(selection) ? selection : "";
+  byId("catalog-os-label").hidden = choices.size === 0;
+  const options = catalogOptions.filter(o => !operatingSystem.value || o.os === operatingSystem.value);
+  byId("catalog-count").textContent = `${options.length} вариантов`;
+  table("catalog-rows", options, 5, "Для проекта нет разрешённых вариантов.", optionRow);
 }
 
 function paginate(kind, id, page) {
@@ -213,7 +234,6 @@ function render(data) {
   for (const name of ["reserved", "cleanup", "leases", "groups"]) byId(`metric-${name}`).textContent = data.totals[name];
   byId("leases-count").textContent = data.lease_page.total;
   byId("groups-count").textContent = data.group_page.total;
-  byId("catalog-count").textContent = `${data.options.length} вариантов`;
   byId("catalog-note").textContent = "Оценка в час включает VM, диск и адреса. Исходящий интернет-трафик показан отдельно.";
   byId("traffic-summary").hidden = !data.traffic;
   if (data.traffic) {
@@ -230,7 +250,8 @@ function render(data) {
   table("lease-rows", data.lease_page.items, 7, "На этой странице пока нет аренд.", leaseRow);
   table("group-rows", data.group_page.items, 6, "На этой странице пока нет групп.", groupRow);
   table("project-rows", data.projects, 5, "Проекты не заданы.", p => projectRow(p, provider));
-  table("catalog-rows", data.options, 5, "Для проекта нет разрешённых вариантов.", optionRow);
+  catalogOptions = data.options;
+  renderCatalog();
   paginate("leases", "lease-pagination", data.lease_page);
   paginate("groups", "group-pagination", data.group_page);
   byId("dashboard").hidden = false;
@@ -261,5 +282,6 @@ async function load() {
 }
 
 refresh.addEventListener("click", load);
+operatingSystem.addEventListener("change", renderCatalog);
 project.addEventListener("change", () => { pages = {leases: 1, groups: 1}; load(); });
 load();

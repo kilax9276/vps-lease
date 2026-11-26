@@ -89,6 +89,10 @@ class Service:
             options=catalog.options(self.config, self.config["projects"][owner], filters),
         )
 
+    def images(self, owner, filters):
+        return dict(updated_at=stamp(self.now()),
+                    images=catalog.images(self.config, self.config["projects"][owner], filters))
+
     def plan(self, owner, request):
         validate("PlanCreate", request)
         now = self.now()

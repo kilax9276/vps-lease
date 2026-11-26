@@ -5,7 +5,7 @@
       "token_env": "LEASE_LAB_TOKEN", "project": "lease-lab-sim", "project_number": "100000000001",
       "quota": 12, "max_hours": 168, "max_hourly_usd": "1.0",
       "markets": ["spot", "standard"], "tiers": ["standard", "premium"],
-      "templates": ["ubuntu-ci-v1", "ubuntu-arm-v1"], "regions": ["europe-west3", "us-central1"]
+      "templates": ["ubuntu-ci-v1", "ubuntu-arm-v1", "debian-ci-v1"], "regions": ["europe-west3", "us-central1"]
     },
     "spotbridge2": {
       "token_env": "LEASE_SPOTBRIDGE_TOKEN", "project": "lease-exit-sim", "project_number": "100000000002",
@@ -19,8 +19,9 @@
     "us-central1": {"country": "US", "zones": ["us-central1-a"], "subnet": "lease-test"}
   },
   "templates": {
-    "ubuntu-ci-v1": {"purposes": ["test"], "arch": "x86_64", "image": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64"},
-    "ubuntu-arm-v1": {"purposes": ["test"], "arch": "aarch64", "image": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-arm64"},
+    "ubuntu-ci-v1": {"purposes": ["test"], "arch": "x86_64", "os": "ubuntu-24.04", "os_label": "Ubuntu 24.04 LTS", "image": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64"},
+    "ubuntu-arm-v1": {"purposes": ["test"], "arch": "aarch64", "os": "ubuntu-24.04", "os_label": "Ubuntu 24.04 LTS", "image": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-arm64"},
+    "debian-ci-v1": {"purposes": ["test"], "arch": "x86_64", "os": "debian-13", "os_label": "Debian 13", "image": "projects/debian-cloud/global/images/family/debian-13"},
     "mvpn-exit-v1": {"bootstrap_prefix": "sb2-v1:", "bootstrap_metadata": "spotbridge-bootstrap-ref", "purposes": ["exit", "relay"], "arch": "x86_64", "image": "projects/lease-exit-sim/global/images/receiver-lab-v1"}
   },
   "machines": {

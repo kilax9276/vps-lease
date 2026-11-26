@@ -21,6 +21,7 @@ def options(cfg, policy, filters=None):
             template_id=template,
             machine_type=machine,
             image=image["image"],
+            os=image.get("os"),
         )
         if any(k in filters and filters[k] != v for k, v in attrs.items()):
             continue
@@ -46,6 +47,19 @@ def options(cfg, policy, filters=None):
                 continue
             result.append(option)
     return result
+
+
+def images(cfg, policy, filters=None):
+    available = {option["template_id"] for option in options(cfg, policy, filters)}
+    found = []
+    for template_id in sorted(available):
+        template = cfg["templates"][template_id]
+        row = dict(template_id=template_id, image=template["image"], architecture=template["arch"],
+                   purposes=template["purposes"])
+        if os_id := template.get("os"):
+            row.update(os=os_id, os_label=template.get("os_label", os_id))
+        found.append(row)
+    return found
 
 
 def exact(cfg, policy, req):

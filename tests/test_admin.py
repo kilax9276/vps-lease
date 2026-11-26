@@ -147,6 +147,7 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(group["period"], {"duration_hours": 3.5, "total_usd": self.candidate["group_total"]})
         self.assertTrue(all(item["project"] == "lab" for item in snapshot["options"]))
         self.assertTrue(snapshot["options"])
+        self.assertEqual({item["os_label"] for item in snapshot["options"]}, {"Debian 13", "Ubuntu 24.04 LTS"})
         for option in snapshot["options"]:
             self.assertNotIn("traffic", {charge["item"] for charge in option["charges"]})
             expected = "0.08" if option["network"]["tier"] == "standard" else "0.12"
