@@ -103,6 +103,7 @@ def collect(config, database, transport, now, month=None):
                   AND (h.observed IS NULL OR h.observed<?)
         """, (stamp(start), stamp(end))).fetchall()
     records, pools, project_pools = [], defaultdict(list), defaultdict(list)
+    denied_projects = set()
     for pool, policy in config.get("traffic_billing_pools", {}).items():
         for project in policy["projects"]:
             project_pools[project].append(pool)
@@ -122,10 +123,16 @@ def collect(config, database, transport, now, month=None):
             if not instance:
                 record["errors"][direction] = "instance-unconfirmed"
                 continue
+            if project in denied_projects:
+                record["errors"][direction] = "monitoring-403"
+                continue
             try:
                 record[direction + "_bytes"] = measured_bytes(transport, project, zone, instance, start, stop, direction)
             except ProviderError as exc:
-                record["errors"][direction] = exc.body["code"]
+                code = exc.body["code"]
+                record["errors"][direction] = code
+                if code == "monitoring-403":
+                    denied_projects.add(project)
             except (KeyError, TypeError, ValueError):
                 record["errors"][direction] = "monitoring-format"
         records.append(record)

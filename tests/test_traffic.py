@@ -95,3 +95,29 @@ class TrafficTests(unittest.TestCase):
             self.assertIsNone(rows["one"]["estimated_usd"])
             self.assertIsNone(rows["two"]["egress_bytes"])
             self.assertEqual(rows["two"]["errors"]["egress"], "monitoring-403")
+
+    def test_collector_skips_only_denied_project_for_current_run(self):
+        now = datetime(2026, 11, 26, 16, tzinfo=timezone.utc)
+        seen = []
+
+        def transport(method, path, query, body, api):
+            project = path.split("/")[1]
+            seen.append(project)
+            return (403 if project == "denied" else 200), {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "leases.sqlite"
+            initialize(ledger, DDL)
+            with transaction(ledger) as db:
+                for lease_id, project in (("1", "denied"), ("2", "denied"), ("3", "allowed")):
+                    spec = dict(project=project, zone="europe-west3-a", network={"tier": "premium"})
+                    db.execute("INSERT INTO leases(owner,id,phase,updated,vm_id,spec,request) VALUES(?,?,?,?,?,?,?)",
+                               ("client", lease_id, "resource_ready", stamp(now.replace(hour=14)), lease_id,
+                                json.dumps(spec), "{}"))
+            for _ in range(2):
+                seen.clear()
+                rows = {row["lease_id"]: row for row in collect({}, ledger, transport, now)["leases"]}
+                self.assertCountEqual(seen, ["denied", "allowed", "allowed"])
+                for lease_id in ("1", "2"):
+                    self.assertEqual(rows[lease_id]["errors"], dict(ingress="monitoring-403", egress="monitoring-403"))
+                self.assertEqual(rows["3"]["errors"], {})
