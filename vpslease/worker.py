@@ -2,6 +2,7 @@ import fcntl
 import json
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .common import instant, stamp
@@ -10,6 +11,7 @@ from .provider import owned, ProviderError, resource_view
 
 # Compute Engine guarantees visibility of completed operations for at least an hour.
 OPERATION_RETENTION_SECONDS = 3600
+MAX_CONCURRENT_BATCHES = 4
 
 
 class Worker:
@@ -29,7 +31,23 @@ class Worker:
 
     def _tick(self):
         with transaction(self.service.path, False) as db:
-            keys = db.execute("SELECT owner,id FROM leases WHERE phase!='deleted' ORDER BY rowid").fetchall()
+            rows = db.execute(
+                """SELECT l.owner,l.id,CASE WHEN g.mode='all_or_cleanup' THEN l.gid END
+                   FROM leases l LEFT JOIN groups_ g ON l.owner=g.owner AND l.gid=g.id
+                   WHERE l.phase!='deleted' ORDER BY l.rowid"""
+            ).fetchall()
+        batches = {}
+        for owner, key, rollback_group in rows:
+            # One member can trigger rollback before the next member advances.
+            batch_id = (owner, "group", rollback_group) if rollback_group else (owner, "lease", key)
+            batches.setdefault(batch_id, []).append((owner, key))
+        if len(batches) <= 1:
+            self._reconcile_batch(next(iter(batches.values()), ()))
+            return
+        with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_BATCHES) as pool:
+            list(pool.map(self._reconcile_batch, batches.values()))
+
+    def _reconcile_batch(self, keys):
         for owner, key in keys:
             with transaction(self.service.path) as db:
                 row = self.service._row(db, owner, key)

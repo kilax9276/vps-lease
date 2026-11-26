@@ -13,7 +13,7 @@ import time
 import uuid
 from contextlib import ExitStack, closing
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
@@ -75,7 +75,7 @@ def resource_kinds(state, spec):
         )}
 
 
-def run(peer, check_observation=False, check_cleanup=False):
+def run(peer, check_observation=False, check_cleanup=False, check_comment=False):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         temp = Path(tmp)
         lease_port, exit_port = port(), port()
@@ -108,7 +108,7 @@ def run(peer, check_observation=False, check_cleanup=False):
         root = Path(__file__).resolve().parents[1]
         lease_state = temp / "lease-state"
         processes = []
-        for directory, args in [
+        commands = [
             (
                 root,
                 [
@@ -122,7 +122,18 @@ def run(peer, check_observation=False, check_cleanup=False):
                 ],
             ),
             (peer, ["spotbridge2.server", "--config", str(cfg)]),
-        ]:
+        ]
+        if check_comment:
+            admin_port = port()
+            while admin_port in (lease_port, exit_port):
+                admin_port = port()
+            admin_token = secrets.token_urlsafe()
+            env["VPS_LEASE_ADMIN_PROXY_TOKEN"] = admin_token
+            commands.append((root, [
+                "vpslease.admin", "--config", "examples/simulator.json", "--state", str(lease_state),
+                "--port", str(admin_port),
+            ]))
+        for directory, args in commands:
             proc = stack.enter_context(
                 subprocess.Popen([sys.executable, "-B", "-m", *args], cwd=directory, env=env)
             )
@@ -139,6 +150,8 @@ def run(peer, check_observation=False, check_cleanup=False):
                 machine_type="e2-micro",
                 network=dict(tier="standard", family="dual"),
             )
+            if check_comment:
+                payload["comment"] = f"Проверка <выхода> {market}"
             path = "/v1/exits/" + str(uuid.uuid4())
             request(exit_url, path, mvpn, "PUT", payload)
 
@@ -149,8 +162,22 @@ def run(peer, check_observation=False, check_cleanup=False):
             lease_path = "/v1/leases/" + view["lease_id"]
             lease = request(lease_url, lease_path, sb)
             assert lease["phase"] == "resource_ready" and "bootstrap_ref" not in lease["request"]
-            if check_observation or check_cleanup:
+            if check_observation or check_cleanup or check_comment:
                 spec = lease_spec(lease_state, view["lease_id"])
+            if check_comment:
+                assert lease["request"]["comment"] == view["request"]["comment"] == payload["comment"]
+                assert payload["comment"] not in json.dumps(spec["metadata"], ensure_ascii=False)
+                repeated = request(exit_url, path, mvpn, "PUT", payload)
+                assert repeated["generation"] == view["generation"] and repeated["lease_id"] == view["lease_id"]
+                try:
+                    request(exit_url, path, mvpn, "PUT", {**payload, "comment": "Изменённое назначение"})
+                except HTTPError as exc:
+                    with exc:
+                        assert exc.code == 409, exc.code
+                else:
+                    raise AssertionError("A repeated exit request changed the accepted comment")
+            else:
+                assert "comment" not in lease["request"]
             if check_observation:
                 provider_fault(lease_state, spec, "inventory-unavailable", True)
                 paused = wait(
@@ -182,6 +209,15 @@ def run(peer, check_observation=False, check_cleanup=False):
                 assert "error" not in final and not resource_kinds(lease_state, spec)
             lease = request(lease_url, lease_path, sb)
             assert lease["phase"] == "deleted" and not lease["cleanup_pending"]
+            if check_comment:
+                admin_url = f"http://127.0.0.1:{admin_port}/lease-admin/api/overview?project=spotbridge2"
+                req = Request(admin_url, headers={"X-VPS-Lease-Admin-Token": admin_token})
+                with urlopen(req, timeout=2) as response:
+                    history = json.load(response)["lease_page"]["items"]
+                row = next(row for row in history if row["id"] == view["lease_id"])
+                assert row["phase"] == "deleted"
+                assert row["comment"] == lease["request"]["comment"] == payload["comment"]
+                print(f"{market}: exit purpose persisted unchanged in Lease and admin history")
             print(f"{market}: exit bootstrapping, lease resource_ready, both deleted")
 
 
@@ -192,5 +228,7 @@ if __name__ == "__main__":
                         help="Exercise recovery from a simulated Compute inventory outage")
     parser.add_argument("--cleanup-denied", action="store_true",
                         help="Exercise confirmed release after a simulated provider denial")
+    parser.add_argument("--purpose-comment", action="store_true",
+                        help="Exercise immutable exit purpose comments and Lease admin history")
     args = parser.parse_args()
-    run(args.peer.resolve(), args.observation_outage, args.cleanup_denied)
+    run(args.peer.resolve(), args.observation_outage, args.cleanup_denied, args.purpose_comment)

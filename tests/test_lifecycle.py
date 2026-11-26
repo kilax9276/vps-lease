@@ -141,6 +141,52 @@ class Lifecycle(unittest.TestCase):
         self.assertIsNone(self.p.get(spec, "instances"))
         self.assertIsNone(self.p.get(spec, "disks"))
 
+    def test_slow_inventory_allows_independent_insert_and_delete_in_same_pass(self):
+        self.put()
+        request = {**self.req, "purpose": "exit", "template_id": "mvpn-exit-v1"}
+        remove, create = uid(), uid()
+        self.s.put("spotbridge2", remove, request)
+        self.ticks()
+        self.s.delete("spotbridge2", remove)
+        self.s.put("spotbridge2", create, request)
+
+        requested, respond = threading.Event(), threading.Event()
+        dispatched = {"insert": threading.Event(), "delete-vm": threading.Event()}
+        original_get, original_submit = self.p.get, self.p.submit
+
+        def delayed_get(spec, kind):
+            if spec["lease"] == self.key:
+                requested.set()
+                self.assertTrue(respond.wait(8))
+            return original_get(spec, kind)
+
+        def record_submit(spec, action, request_id):
+            operation = original_submit(spec, action, request_id)
+            if (spec["lease"], action) in ((remove, "delete-vm"), (create, "insert")):
+                dispatched[action].set()
+            return operation
+
+        with (
+            patch.object(self.p, "get", side_effect=delayed_get),
+            patch.object(self.p, "submit", side_effect=record_submit),
+            ThreadPoolExecutor(1) as pool,
+        ):
+            in_flight = pool.submit(self.w.tick)
+            try:
+                self.assertTrue(requested.wait(2))
+                for action, accepted in dispatched.items():
+                    self.assertTrue(accepted.wait(2), action)
+                self.assertFalse(in_flight.done())
+            finally:
+                respond.set()
+            in_flight.result(timeout=2)
+        self.ticks()
+        self.phase("resource_ready")
+        self.assertEqual(self.s.get("spotbridge2", create)["phase"], "resource_ready")
+        released = self.s.get("spotbridge2", remove)
+        self.assertEqual(released["phase"], "deleted")
+        self.assertFalse(released["cleanup_pending"])
+
     def test_delete_during_ambiguous_insert(self):
         self.put()
         spec = self.spec()
@@ -247,6 +293,11 @@ class Lifecycle(unittest.TestCase):
         self.ticks(25)
         self.assertEqual(self.s.get("lab", self.key, True)["phase"], "deleted")
         self.assertEqual(self.s.get("lab", keys[1])["phase"], "resource_ready")
+        with transaction(self.s.path, False) as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM lease_history WHERE owner=? AND lease=? AND phase='resource_ready'",
+                ("lab", req["members"][1]["lease_id"]),
+            ).fetchone())
 
     def test_tombstone_and_changed_intent(self):
         view = self.s.delete("lab", self.key)
