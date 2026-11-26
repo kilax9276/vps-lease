@@ -285,7 +285,7 @@ function renderOverview(data) {
     " · Исходящий: " + usage.measured_egress + " из " + usage.leases + " аренд" : "За этот месяц замеров нет.";
   setText("traffic-observed", usage.access_denied ? observed + " · Отказ Cloud Monitoring" : observed);
   setText("resource-coverage", "Рабочие ресурсы: оценено " + price.estimated + " из " + price.leases +
-    ". Расчёт использует время операций и ставки при заказе; счёт Google может отличаться.");
+    ". Расчёт использует время операций и ставки при заказе. Счёт Google может отличаться.");
   setText("test-cost", testPrice.leases ? "Тестовые VM, диски и IP: " + usd(testPrice.usd) +
     " · оценено " + testPrice.estimated + " из " + testPrice.leases : "");
   byId("test-cost").hidden = !testPrice.leases;
