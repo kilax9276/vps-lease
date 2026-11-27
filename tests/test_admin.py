@@ -173,7 +173,11 @@ class AdminTests(unittest.TestCase):
             self.assertEqual(status, 200)
             october = json.loads(body)
             november = json.loads(self.request(PREFIX + "api/overview?project=lab&month=2026-11")[2])
+            current = json.loads(self.request(PREFIX + "api/overview?project=lab&month=2026-10&view=current")[2])
+            october_history = json.loads(self.request(PREFIX + "api/overview?project=lab&month=2026-10&view=history")[2])
+            november_history = json.loads(self.request(PREFIX + "api/overview?project=lab&month=2026-11&view=history")[2])
             self.assertEqual(self.request(PREFIX + "api/overview?month=2026-12")[0], 400)
+            self.assertEqual(self.request(PREFIX + "api/overview?view=unknown")[0], 400)
         self.assertEqual(october["period"]["activity"]["totals"], dict(requested=1, deleted=0))
         self.assertEqual(november["period"]["activity"]["totals"], dict(requested=0, deleted=1))
         self.assertEqual(october["period"]["resources"]["usd"], "0.005000")
@@ -182,6 +186,35 @@ class AdminTests(unittest.TestCase):
         self.assertEqual([lease["id"] for lease in october["lease_page"]["items"]], [history_id])
         self.assertEqual(october["lease_page"]["items"][0]["traffic"]["egress_bytes"], 29)
         self.assertEqual(november["traffic"], {"month": "2026-11"})
+        self.assertEqual([lease["id"] for lease in current["lease_page"]["items"]], [self.lease])
+        self.assertEqual(october_history["lease_page"]["total"], 0)
+        self.assertEqual([lease["id"] for lease in november_history["lease_page"]["items"]], [history_id])
+
+    def test_group_enters_history_only_after_its_last_member_is_released(self):
+        first_id, second_id = str(uuid4()), str(uuid4())
+        first_release = "2026-11-01T06:59:59.000000Z"
+        last_release = "2026-11-01T07:00:00.000000Z"
+        with transaction(self.service.path) as db:
+            db.execute("INSERT INTO leases(owner,id,gid,phase,updated,request) VALUES(?,?,?,?,?,?)",
+                       ("lab", first_id, self.group, "deleted", first_release, "{}"))
+            db.execute("INSERT INTO leases(owner,id,phase,updated) VALUES(?,?,?,?)",
+                       ("lab", second_id, "deleted", last_release))
+        with patch("vpslease.admin.utc", return_value=datetime(2026, 11, 2, 12, tzinfo=timezone.utc)):
+            def view(query):
+                status, _, body = self.request(PREFIX + "api/overview?project=lab&" + query)
+                self.assertEqual(status, 200)
+                return json.loads(body)
+
+            self.assertEqual(view("view=current")["group_page"]["total"], 1)
+            self.assertEqual(view("view=history&month=2026-10")["group_page"]["total"], 0)
+            with transaction(self.service.path) as db:
+                db.execute("UPDATE leases SET phase='deleted',updated=?,revision=revision+1 WHERE id=?",
+                           (last_release, self.lease))
+            self.assertEqual(view("view=current")["group_page"]["total"], 0)
+            self.assertEqual(view("view=history&month=2026-10")["group_page"]["total"], 0)
+            archive = view("view=history&month=2026-11")
+            self.assertEqual([lease["id"] for lease in archive["lease_page"]["items"]], [self.lease])
+            self.assertEqual(archive["group_page"]["items"][0]["completed_at"], last_release)
 
     def test_deployed_projection_pagination_and_secrets(self):
         status, headers, data = self.request(PREFIX + "api/overview?project=lab")

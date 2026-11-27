@@ -11,6 +11,7 @@ const timeZone = "America/Los_Angeles";
 const dateFormat = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium", timeStyle: "short", timeZone: "UTC"});
 const monthFormat = new Intl.DateTimeFormat("ru-RU", {year: "numeric", month: "long", timeZone: "UTC"});
 const dayFormat = new Intl.DateTimeFormat("ru-RU", {day: "numeric", month: "short", timeZone: "UTC"});
+const completionFormat = new Intl.DateTimeFormat("ru-RU", {day: "numeric", month: "short", timeZone});
 const numberFormat = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 6});
 const moneyFormat = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const statusText = {
@@ -25,7 +26,7 @@ const marketText = {spot: "Spot", standard: "Обычная VM"};
 const actions = {insert: "Создание VM", "delete-vm": "Удаление VM", "delete-disk": "Удаление диска"};
 const operationState = {planned: "Запланирована", sending: "Отправляется", pending: "В работе", done: "Завершена", error: "Ошибка"};
 const chargeNames = {disk: "Диск", ipv4: "IPv4", ipv6: "IPv6"};
-const pagesByName = {overview: "Обзор", leases: "Аренды", catalog: "Тарифы"};
+const pagesByName = {overview: "Сейчас", history: "История", catalog: "Тарифы"};
 const date = value => value ? dateFormat.format(new Date(value)) + " UTC" : "—";
 const monthName = value => monthFormat.format(new Date(value + "-01T12:00:00Z"));
 const dayName = value => dayFormat.format(new Date(value + "T12:00:00Z"));
@@ -34,7 +35,8 @@ const summaryUsd = value => Number(value) >= 0.01 ? "$" + moneyFormat.format(Num
 const hours = value => numberFormat.format(value) + " ч";
 
 let snapshot;
-let view = "overview";
+let view;
+let historyReport = false;
 let leaseTab = "work";
 let pages = {leases: 1, groups: 1};
 let activeRequest;
@@ -136,16 +138,18 @@ function leaseCard(lease) {
   const context = [lease.machine_type, marketText[lease.market]].filter(Boolean).join(" · ");
   const plan = lease.estimate?.period;
   const summary = element("summary");
-  summary.append(pair(title, lease.project), phase(lease.phase), pair(location, context, "record-context"),
-    pair(plan ? usd(plan.total_usd) : lease.hourly_usd == null ? "—" : usd(lease.hourly_usd) + "/ч",
-      plan ? "По плану" : null, "record-amount amount"));
+  const right = lease.phase === "deleted"
+    ? pair(completionFormat.format(new Date(lease.updated_at)), "Освобождена", "record-amount")
+    : pair(plan ? usd(plan.total_usd) : lease.hourly_usd == null ? "—" : usd(lease.hourly_usd) + "/ч",
+      plan ? "По плану" : null, "record-amount amount");
+  summary.append(pair(title, lease.project), phase(lease.phase), pair(location, context, "record-context"), right);
   return more("record", summary, fields => {
     detail(fields, "ID аренды", lease.id);
     detail(fields, "Комментарий", lease.comment);
     detail(fields, "Назначение и шаблон", [lease.purpose, lease.template_id].filter(Boolean).join(" · "));
     detail(fields, "Тестовый журнал", lease.journal);
     detail(fields, "Группа", lease.group_id);
-    detail(fields, "Обновлено", date(lease.updated_at));
+    detail(fields, lease.phase === "deleted" ? "Освобождена" : "Обновлено", date(lease.updated_at));
     detail(fields, "Окончание аренды", lease.expires_at ? date(lease.expires_at) : "Без таймера");
     detail(fields, "Состояние очистки", lease.cleanup_pending ? "Очистка ожидается" : null);
     detail(fields, "Ошибка", lease.error_code);
@@ -176,14 +180,15 @@ function groupCard(group) {
   const counts = Object.entries(group.members_by_phase);
   const total = counts.reduce((sum, [, count]) => sum + count, 0);
   const summary = element("summary");
-  summary.append(pair(group.id.slice(0, 8), group.project), phase(group.phase),
-    pair(total + " VM", null, "record-context"),
-    pair(group.period ? usd(group.period.total_usd) : "—", group.period ? "По плану" : null, "record-amount amount"));
+  const right = group.completed_at
+    ? pair(completionFormat.format(new Date(group.completed_at)), "Завершена", "record-amount")
+    : pair(group.period ? usd(group.period.total_usd) : "—", group.period ? "По плану" : null, "record-amount amount");
+  summary.append(pair(group.id.slice(0, 8), group.project), phase(group.phase), pair(total + " VM", null, "record-context"), right);
   return more("record", summary, fields => {
     detail(fields, "ID группы", group.id);
     detail(fields, "Режим", {partial: "Допускается частичная готовность", all_or_cleanup: "Очистить группу при сбое"}[group.mode] || group.mode);
-    detail(fields, "Обновлено", date(group.updated_at));
-    if (group.period) detail(fields, "Период плана", hours(group.period.duration_hours));
+    detail(fields, group.completed_at ? "Завершена" : "Обновлено", date(group.completed_at || group.updated_at));
+    if (group.period) detail(fields, "Оценка за " + hours(group.period.duration_hours), usd(group.period.total_usd));
     for (const [state, count] of counts) detail(fields, statusText[state] || state, count);
   });
 }
@@ -261,16 +266,24 @@ function chart(activity) {
   target.replaceChildren(plot, dates);
 }
 
-function renderOverview(data) {
+function renderCurrent(data) {
+  const missing = data.test_ledgers_unavailable;
+  const active = data.totals.reserved + data.current.test_reserved;
+  setText("now-total", missing ? "≥" + active : active);
+  setText("now-ready", data.current.ready);
+  setText("now-progress", data.current.in_progress);
+  setText("now-cleanup", data.totals.cleanup);
+  setText("now-tests", missing ? "≥" + data.current.test_reserved : data.current.test_reserved);
+  const warning = byId("current-ledger-warning");
+  warning.hidden = !missing;
+  warning.textContent = "Недоступно тестовых журналов: " + missing;
+}
+
+function renderReport(data) {
   const {period, traffic} = data;
   const price = period.resources;
   const testPrice = period.test_resources;
   const usage = traffic || {};
-  setText("now-ready", data.current.ready);
-  setText("now-progress", data.current.in_progress);
-  setText("now-cleanup", data.totals.cleanup);
-  setText("now-slots", data.totals.reserved + " / " + data.current.quota);
-  setText("now-tests", data.current.test_reserved);
   setText("metric-requested", period.activity.totals.requested);
   setText("metric-deleted", period.activity.totals.deleted);
   setText("metric-resources", summaryUsd(price.usd));
@@ -334,9 +347,15 @@ function renderLeases(data) {
   const warning = byId("test-leases-status");
   warning.hidden = !data.test_ledgers_unavailable;
   warning.textContent = "Тестовых журналов недоступно: " + data.test_ledgers_unavailable;
-  list("lease-rows", data.lease_page.items, "В этом месяце рабочих аренд нет.", leaseCard);
-  list("test-lease-rows", data.test_leases, "В этом месяце тестовых аренд нет.", leaseCard);
-  list("group-rows", data.group_page.items, "В этом месяце групп нет.", groupCard);
+  const archive = view === "history";
+  const empty = !data.lease_page.total && !data.test_leases.length && !data.group_page.total && !data.test_ledgers_unavailable;
+  byId("lease-kind").hidden = empty;
+  if (empty) selectLeaseTab("work");
+  const emptyWork = archive ? "За этот месяц завершённых рабочих аренд нет." : "Рабочих аренд в работе нет.";
+  const emptyAll = archive ? "За этот месяц завершённых аренд нет." : "Сейчас аренд в работе нет.";
+  list("lease-rows", data.lease_page.items, empty ? emptyAll : emptyWork, leaseCard);
+  list("test-lease-rows", data.test_leases, archive ? "За этот месяц завершённых тестов нет." : "Тестовых аренд в работе нет.", leaseCard);
+  list("group-rows", data.group_page.items, archive ? "За этот месяц завершённых групп нет." : "Групп в работе нет.", groupCard);
   paginate("leases", "lease-pagination", data.lease_page);
   paginate("groups", "group-pagination", data.group_page);
 }
@@ -367,21 +386,38 @@ function renderCatalog(data) {
 }
 
 function updateSubtitle() {
+  byId("page-subtitle").hidden = !view || view === "overview";
   setText("page-subtitle", view === "catalog" ? "Доступные конфигурации и текущие ставки" : monthName(monthInput.value));
 }
 
 function selectPage() {
   const hash = location.hash.slice(1);
-  if (hash === "main") return;
+  if (hash === "main" && view) return;
   if (hash === "groups") selectLeaseTab("groups");
-  view = hash === "groups" ? "leases" : hash === "projects" ? "catalog" : Object.hasOwn(pagesByName, hash) ? hash : "overview";
+  const previous = view;
+  view = hash === "report" ? "history" : hash === "projects" ? "catalog" : Object.hasOwn(pagesByName, hash) ? hash : "overview";
+  historyReport = hash === "report";
   setText("page-title", pagesByName[view]);
-  byId("period-filter").hidden = view === "catalog";
+  byId("period-filter").hidden = view !== "history";
+  byId("history-report").hidden = !historyReport;
+  byId("leases").hidden = view === "catalog" || historyReport;
+  byId("lease-title").hidden = view === "history";
+  setText("lease-title", view === "history" ? "Завершённые за месяц" : "Текущие аренды");
+  setText("month-label", historyReport ? "Месяц отчёта" : "Месяц завершения");
   updateSubtitle();
   for (const section of document.querySelectorAll("[data-view]")) section.hidden = section.id !== view;
   for (const link of document.querySelectorAll("[data-page]")) {
     if (link.dataset.page === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
+  }
+  for (const link of document.querySelectorAll("[data-history-page]")) {
+    if ((link.dataset.historyPage === "report") === historyReport) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (previous && (previous === "history") !== (view === "history")) {
+    pages = {leases: 1, groups: 1};
+    byId("dashboard").hidden = true;
+    load();
   }
   window.scrollTo(0, 0);
 }
@@ -410,6 +446,7 @@ function selectMonth(value) {
   }
   monthInput.value = value;
   pages = {leases: 1, groups: 1};
+  byId("dashboard").hidden = true;
   reflectFilters();
   load();
 }
@@ -419,7 +456,8 @@ function render(data) {
   selectOptions(project, data.projects_available.map(name => [name, name]), "Все проекты", requestedProject);
   const provider = data.provider.configured === "gce" ? "Google Compute Engine" : "Симулятор";
   setText("provider", provider);
-  renderOverview(data);
+  renderCurrent(data);
+  if (view === "history") renderReport(data);
   renderLeases(data);
   renderCatalog(data);
   byId("dashboard").hidden = false;
@@ -434,7 +472,8 @@ async function load() {
   const notice = byId("notice");
   notice.classList.remove("error");
   setText("notice", "Загрузка данных…");
-  const query = new URLSearchParams({...pages, month: monthInput.value});
+  const query = new URLSearchParams({...pages, view: view === "history" ? "history" : "current"});
+  if (view === "history") query.set("month", monthInput.value);
   if (requestedProject) query.set("project", requestedProject);
   try {
     const response = await fetch("/lease-admin/api/overview?" + query, {signal: request.signal, cache: "no-store"});
@@ -480,7 +519,7 @@ project.addEventListener("change", () => {
 for (const button of document.querySelectorAll("[data-lease-tab]")) {
   button.addEventListener("click", () => selectLeaseTab(button.dataset.leaseTab));
 }
-for (const link of document.querySelectorAll("[data-page], .brand, .inline-link")) {
+for (const link of document.querySelectorAll("[data-page], [data-history-page], .brand")) {
   link.addEventListener("click", event => {
     if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();

@@ -13,8 +13,8 @@
     <aside class="sidebar">
       <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">VL</span> VPS Lease</a>
       <nav class="navigation" aria-label="Разделы панели">
-        <a href="#overview" data-page="overview" aria-current="page">Обзор</a>
-        <a href="#leases" data-page="leases">Аренды</a>
+        <a href="#overview" data-page="overview" aria-current="page">Сейчас</a>
+        <a href="#history" data-page="history">История</a>
         <a href="#catalog" data-page="catalog">Тарифы</a>
       </nav>
       <div class="sidebar-foot">
@@ -26,15 +26,15 @@
     <main id="main" class="workspace">
       <header class="page-header">
         <div>
-          <h1 id="page-title">Обзор</h1>
+          <h1 id="page-title">Сейчас</h1>
           <p id="page-subtitle" class="subtitle"></p>
         </div>
         <div class="filters">
           <label class="filter">Проект
             <select id="project"><option value="">Все проекты</option></select>
           </label>
-          <div class="filter" id="period-filter">
-            <label for="month">Период</label>
+          <div class="filter" id="period-filter" hidden>
+            <label for="month" id="month-label">Месяц завершения</label>
             <div class="month-control">
               <button type="button" id="previous-month" aria-label="Предыдущий месяц">‹</button>
               <input id="month" type="month" min="1970-01" required>
@@ -48,17 +48,24 @@
 
       <div id="dashboard" hidden>
         <section id="overview" data-view aria-labelledby="page-title">
-          <section class="status-strip" aria-label="Текущее состояние">
-            <div class="status-heading"><span class="provider-dot"></span><strong>Сейчас</strong></div>
-            <dl class="status-metrics">
-              <div><dt>Готовы</dt><dd id="now-ready"></dd></div>
-              <div><dt>Создаются</dt><dd id="now-progress"></dd></div>
-              <div><dt>На очистке</dt><dd id="now-cleanup"></dd></div>
-              <div><dt>Слоты заняты</dt><dd id="now-slots"></dd></div>
-              <div><dt>Тестовых слотов</dt><dd id="now-tests"></dd></div>
-            </dl>
-            <a class="inline-link" href="#leases">К арендам <span aria-hidden="true">→</span></a>
-          </section>
+          <dl class="current-summary" aria-label="Текущее состояние">
+            <div class="current-total"><dt>Аренды в работе</dt><dd id="now-total"></dd></div>
+            <div><dt>Рабочие VPS готовы</dt><dd id="now-ready"></dd></div>
+            <div><dt>Рабочие создаются</dt><dd id="now-progress"></dd></div>
+            <div><dt>Рабочие на очистке</dt><dd id="now-cleanup"></dd></div>
+            <div><dt>Тестовые в работе</dt><dd id="now-tests"></dd></div>
+          </dl>
+          <p class="panel-note" id="current-ledger-warning" hidden></p>
+        </section>
+
+        <section id="history" data-view aria-labelledby="page-title" hidden>
+          <div class="history-toolbar">
+            <nav class="segmented" aria-label="Разделы истории">
+              <a href="#history" data-history-page="archive" aria-current="page">Завершённые аренды</a>
+              <a href="#report" data-history-page="report">Отчёт за месяц</a>
+            </nav>
+          </div>
+          <div id="history-report" hidden>
 
           <dl class="kpis">
             <div class="kpi"><dt>Заявки</dt><dd id="metric-requested"></dd><dd class="kpi-note">За выбранный месяц</dd></div>
@@ -99,16 +106,17 @@
             <header class="panel-heading"><h2 id="events-title">Последние события</h2></header>
             <ul class="event-list" id="events"></ul>
           </section>
+          </div>
         </section>
 
-        <section id="leases" data-view aria-labelledby="page-title" hidden>
+        <section id="leases" aria-labelledby="lease-title">
           <div class="section-toolbar">
-            <div class="segmented" role="group" aria-label="Вид аренд">
+            <h2 id="lease-title">Текущие аренды</h2>
+            <div class="segmented" id="lease-kind" role="group" aria-label="Вид аренд">
               <button type="button" data-lease-tab="work" aria-pressed="true">Рабочие <span id="work-count"></span></button>
               <button type="button" data-lease-tab="test" aria-pressed="false">Тестовые <span id="test-count"></span></button>
               <button type="button" data-lease-tab="groups" aria-pressed="false">Группы <span id="groups-count"></span></button>
             </div>
-            <p class="muted">Записи за выбранный месяц · Статус сейчас</p>
           </div>
           <section class="panel list-panel" data-lease-list="work" aria-label="Рабочие аренды">
             <div id="lease-rows" class="records"></div>

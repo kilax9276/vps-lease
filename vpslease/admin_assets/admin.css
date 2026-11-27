@@ -81,25 +81,23 @@ h2 { font-size: 1.1rem; letter-spacing: -.018em; }
 .notice { min-height: 1.3rem; color: var(--muted); font-size: .81rem; margin-block: .65rem 1.18rem; }
 .notice.error { color: var(--error); }
 
-.status-strip {
+.current-summary {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: .8rem 1.4rem;
-  padding: .89rem 1.1rem;
-  background: #fff;
+  grid-template-columns: 1.4fr repeat(4, minmax(0, 1fr));
   border: 1px solid var(--line);
   border-radius: .9rem;
-  margin-bottom: 1rem;
+  background: var(--surface);
+  overflow: hidden;
+  margin-bottom: 1.35rem;
 }
-.status-heading { display: flex; align-items: center; gap: .56rem; }
-.status-heading strong { font-size: .91rem; }
-.status-metrics { display: flex; gap: .8rem 1.5rem; flex-wrap: wrap; }
-.status-metrics div { display: flex; align-items: baseline; gap: .32rem; }
-.status-metrics dt { color: var(--muted); font-size: .8rem; }
-.status-metrics dd { font-size: .95rem; font-weight: 730; font-variant-numeric: tabular-nums; }
-.inline-link { color: var(--accent); font-size: .85rem; font-weight: 700; text-decoration: none; white-space: nowrap; }
-.inline-link:hover { text-decoration: underline; }
+.current-summary div { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: .88rem 1rem; }
+.current-summary div + div { border-left: 1px solid var(--line); }
+.current-summary dt { color: var(--muted); font-size: .82rem; font-weight: 630; }
+.current-summary dd { margin-top: .25rem; font-size: 1.4rem; font-weight: 760; font-variant-numeric: tabular-nums; }
+.current-total { background: var(--accent-soft); }
+.current-total dd { color: var(--accent); font-size: 2rem; line-height: 1.15; }
+.history-toolbar { margin-bottom: 1rem; }
+.history-toolbar .segmented { width: fit-content; }
 
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .9rem; margin-bottom: .9rem; }
 .kpi { min-width: 0; border: 1px solid var(--line); background: var(--surface); border-radius: .9rem; padding: .95rem 1.08rem; }
@@ -157,8 +155,10 @@ summary { cursor: pointer; }
 
 .section-toolbar { display: flex; gap: .7rem 1.2rem; justify-content: space-between; align-items: center; flex-wrap: wrap; margin-bottom: .9rem; }
 .segmented { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; padding: .24rem; border: 1px solid var(--line); border-radius: .76rem; background: var(--surface); }
-.segmented button { border-color: transparent; font-size: .87rem; }
-.segmented button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.segmented button, .segmented a { border-color: transparent; font-size: .87rem; }
+.segmented a { padding: .45rem .7rem; border-radius: .6rem; text-decoration: none; font-weight: 650; }
+.segmented button[aria-pressed="true"], .segmented a[aria-current="page"] { color: var(--accent); background: var(--accent-soft); }
+.segmented a:hover { color: var(--accent); }
 .segmented button span { margin-left: .23rem; color: var(--muted); font-size: .78rem; }
 .records > * + *, .pagination:not(:empty) { border-top: 1px solid var(--line); }
 .record > summary {
@@ -217,8 +217,10 @@ summary { cursor: pointer; }
   .workspace { padding: 1rem; }
   .kpis, .overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview-grid { grid-template-columns: 1fr; }
-  .status-strip { grid-template-columns: 1fr auto; }
-  .status-metrics { grid-row: 2; grid-column: 1/-1; gap: .45rem .8rem; }
+  .current-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .current-summary .current-total { grid-column: 1/-1; }
+  .current-summary div + div { border-top: 1px solid var(--line); }
+  .current-summary div:nth-child(even) { border-left: 0; }
   .tariff-grid { grid-template-columns: 1fr; }
   .record > summary { grid-template-columns: minmax(0, 1fr) auto auto; gap: .52rem; }
   .record-context { grid-column: 1; grid-row: 2; }
@@ -230,7 +232,7 @@ summary { cursor: pointer; }
 }
 @media (max-width: 420px) {
   .sidebar-foot { display: none; }
-  .status-strip, .kpi { padding: .75rem; }
+  .current-summary div, .kpi { padding: .75rem; }
   .filters { gap: .55rem; }
   .brand { padding-inline: 0; }
 }

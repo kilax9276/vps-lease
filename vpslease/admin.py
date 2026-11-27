@@ -24,6 +24,7 @@ from .traffic import billing_month
 PREFIX = "/lease-admin/"
 HEADER = "X-VPS-Lease-Admin-Token"
 PER_PAGE = 25
+GROUP_MEMBERS = "FROM leases WHERE leases.owner=groups_.owner AND leases.gid=groups_.id"
 ASSETS = Path(__file__).with_name("admin_assets")
 PRIVATE_V4 = tuple(ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
@@ -70,26 +71,44 @@ def lease_rows(db, where, parameters, limit=PER_PAGE, offset=0):
     )]
 
 
-def test_leases_view(patterns, production_ledger, project, period, filter_month):
+def lease_selection(view, month, start, end):
+    if view == "current":
+        return " AND leases.phase!='deleted'", ()
+    if view == "history":
+        return (" AND leases.phase='deleted' AND leases.request IS NOT NULL AND leases.updated>=? AND leases.updated<?",
+                (stamp(start), stamp(end)))
+    if month is not None:
+        return LEASE_OVERLAP, (stamp(end), stamp(start))
+    return "", ()
+
+
+def group_selection(view, lease_selection, parameters):
+    if not lease_selection:
+        return "", ()
+    members = "SELECT 1 " + GROUP_MEMBERS
+    if view == "history":
+        return (" AND EXISTS (" + members + " GROUP BY leases.owner,leases.gid"
+                " HAVING SUM(leases.phase!='deleted')=0 AND MAX(leases.updated)>=? AND MAX(leases.updated)<?)", parameters)
+    return " AND EXISTS (" + members + lease_selection + ")", parameters
+
+
+def test_leases_view(patterns, production_ledger, project, period, selection):
     paths = {Path(filename).resolve() for pattern in patterns for filename in glob(pattern)}
     leases, owners, unavailable = [], set(), 0
     active = 0
     where, parameters = ("leases.owner=?", (project,)) if project else ("1", ())
     start, end = period
     overlap = (stamp(end), stamp(start))
+    lease_filter, lease_params = selection
     costs = []
     for path in sorted(paths - {production_ledger}):
         try:
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.5)) as db:
                 db.row_factory = sqlite3.Row
                 db.execute("BEGIN")
-                scope = where + LEASE_OVERLAP
-                if filter_month:
-                    records = lease_rows(db, scope, (*parameters, *overlap), limit=-1)
-                else:
-                    records = lease_rows(db, where, parameters, limit=-1)
+                records = lease_rows(db, where + lease_filter, (*parameters, *lease_params), limit=-1)
                 owners.update(row[0] for row in db.execute("SELECT DISTINCT owner FROM leases"))
-                costs.append(resource_estimate(db, scope, (*parameters, *overlap), start, end))
+                costs.append(resource_estimate(db, where + LEASE_OVERLAP, (*parameters, *overlap), start, end))
                 active += db.execute(f"SELECT COUNT(*) FROM leases WHERE {where} AND phase!='deleted'", parameters).fetchone()[0]
         except (sqlite3.Error, ValueError, TypeError):
             unavailable += 1
@@ -102,12 +121,14 @@ def test_leases_view(patterns, production_ledger, project, period, filter_month)
 
 def group_view(db, row):
     members = db.execute(
-        "SELECT phase,json_extract(spec,'$.estimate.period') AS period FROM leases WHERE owner=? AND gid=?",
+        "SELECT phase,updated,json_extract(spec,'$.estimate.period') AS period FROM leases WHERE owner=? AND gid=?",
         (row["owner"], row["id"]),
     ).fetchall()
     counts = Counter(member["phase"] for member in members)
     view = dict(id=row["id"], project=row["owner"], mode=row["mode"], updated_at=row["updated"],
                 phase=group_phase(set(counts), row["removing"]), members_by_phase=dict(counts))
+    if members and set(counts) == {"deleted"}:
+        view["completed_at"] = max(member["updated"] for member in members)
     if members and all(member["period"] for member in members):
         periods = [json.loads(member["period"]) for member in members]
         totals = [period["total_usd"] for period in periods]
@@ -146,7 +167,7 @@ def traffic_view(state_path, owners, month):
         return dict(month=month), {}
 
 
-def overview(config_path, state_path, project=None, lease_page=1, group_page=1, test_ledgers=(), month=None):
+def overview(config_path, state_path, project=None, lease_page=1, group_page=1, test_ledgers=(), month=None, view=None):
     config = json.loads(config_path.read_text())
     policies = config["projects"]
     tariffs_file = config_path.parent / config["tariffs_file"] if "tariffs_file" in config else None
@@ -154,9 +175,12 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1, 
     now = utc()
     selected_month, start, end = month_window(now, month)
     overlap = (stamp(end), stamp(start))
+    lease_filter, lease_params = lease_selection(view, month, start, end)
+    group_filter, group_params = group_selection(view, lease_filter, lease_params)
+    group_order = f"(SELECT MAX(leases.updated) {GROUP_MEMBERS})" if view == "history" else "updated"
     ledger = (state_path / "leases.sqlite").resolve()
     tests, test_owners, unavailable, test_costs, active_tests = test_leases_view(
-        test_ledgers, ledger, project, (start, end), month is not None)
+        test_ledgers, ledger, project, (start, end), (lease_filter, lease_params))
     source = ledger.as_uri() + "?mode=ro"
     with closing(sqlite3.connect(source, uri=True, timeout=3)) as db:
         db.row_factory = sqlite3.Row
@@ -176,20 +200,14 @@ def overview(config_path, state_path, project=None, lease_page=1, group_page=1, 
         groups = db.execute(f"SELECT COUNT(*) FROM groups_ WHERE {where}", owners).fetchone()[0]
         work_activity = activity(db, owners, start, end)
         work_cost = resource_estimate(db, "leases.owner " + scope + LEASE_OVERLAP, (*owners, *overlap), start, end)
-        lease_filter, lease_params = where, tuple(owners)
-        group_filter, group_params = where, tuple(owners)
-        if month is not None:
-            lease_filter += LEASE_OVERLAP
-            lease_params += overlap
-            group_filter += (" AND EXISTS (SELECT 1 FROM leases WHERE leases.owner=groups_.owner "
-                             "AND leases.gid=groups_.id " + LEASE_OVERLAP + ")")
-            group_params += overlap
-        lease_total = db.execute(f"SELECT COUNT(*) FROM leases WHERE {lease_filter}", lease_params).fetchone()[0]
-        group_total = db.execute(f"SELECT COUNT(*) FROM groups_ WHERE {group_filter}", group_params).fetchone()[0]
-        leases = lease_rows(db, lease_filter, lease_params, offset=(lease_page - 1) * PER_PAGE)
+        lease_args = (*owners, *lease_params)
+        group_args = (*owners, *group_params)
+        lease_total = db.execute(f"SELECT COUNT(*) FROM leases WHERE {where}{lease_filter}", lease_args).fetchone()[0]
+        group_total = db.execute(f"SELECT COUNT(*) FROM groups_ WHERE {where}{group_filter}", group_args).fetchone()[0]
+        leases = lease_rows(db, where + lease_filter, lease_args, offset=(lease_page - 1) * PER_PAGE)
         group_rows = [group_view(db, row) for row in db.execute(
-            f"SELECT id,owner,mode,updated,removing FROM groups_ WHERE {group_filter} ORDER BY updated DESC,id LIMIT ? OFFSET ?",
-            (*group_params, PER_PAGE, (group_page - 1) * PER_PAGE),
+            f"SELECT id,owner,mode,updated,removing FROM groups_ WHERE {where}{group_filter} ORDER BY {group_order} DESC,id LIMIT ? OFFSET ?",
+            (*group_args, PER_PAGE, (group_page - 1) * PER_PAGE),
         )]
     total_leases = sum(row["total"] for row in counts)
     in_quota = {owner: 0 for owner in owners}
@@ -293,14 +311,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_data(HTTPStatus.OK, media + "; charset=utf-8", (ASSETS / filename).read_bytes())
         elif url.path == PREFIX + "api/overview":
             try:
-                params = parse_qs(url.query, strict_parsing=True, max_num_fields=4)
-                if params.keys() - {"project", "leases", "groups", "month"} or any(len(v) != 1 for v in params.values()):
+                params = parse_qs(url.query, strict_parsing=True, max_num_fields=5)
+                if params.keys() - {"project", "leases", "groups", "month", "view"} or any(len(v) != 1 for v in params.values()):
                     raise ValueError("Invalid query")
+                view = params.get("view", [None])[0]
+                if view not in (None, "current", "history"):
+                    raise ValueError("Invalid lease view")
                 page, group = (int(params.get(key, [1])[0]) for key in ("leases", "groups"))
                 if not (1 <= page <= 100000 and 1 <= group <= 100000):
                     raise ValueError("Invalid page")
                 data = overview(self.server.config_path, self.server.state_path, params.get("project", [None])[0],
-                                page, group, getattr(self.server, "test_ledgers", ()), params.get("month", [None])[0])
+                                page, group, getattr(self.server, "test_ledgers", ()), params.get("month", [None])[0], view)
             except (sqlite3.Error, OSError, KeyError, json.JSONDecodeError):
                 self.json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "snapshot-unavailable"})
             except ValueError:
